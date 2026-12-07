@@ -54,9 +54,12 @@ var sortTransparency = false;
 var SHOW_ORIGINAL_TRIANGLE_MODELS = false;
 
 // Centipede animation state
+var centipedes = [];
+
 var centipedeSegments = [];
 var centipedePath = [];
 var mushroomCells = new Set();
+var mushrooms = new Map();
 
 var centipedeHead = { col: 16, row: 0 };
 var centipedeDirection = Math.random() < 0.5 ? -1 : 1;
@@ -84,6 +87,11 @@ var lives = 3;
 var gameOver = false;
 var playerInvulnerableUntil = 0;
 var lastPlayerUpdate = 0;
+
+var shotObject = null;
+var activeShot = null;
+var shotSpeed = 50.0;
+var lastShotUpdate = 0;
 
 function loadTexture(texturePath) {
     var texture = gl.createTexture();
@@ -206,28 +214,18 @@ function handleKeyDown(event) {
         return;
     }
 
+    // Player shooting
+    if (event.code === "Space") {
+        event.preventDefault();
+
+        if (!event.repeat && activeShot === null && !gameOver) {
+            createBugBlasterShot();
+        }
+
+        return;
+    }
+
     switch (event.code) {
-        
-        // model selection
-        case "Space": 
-            if (handleKeyDown.modelOn != null)
-                handleKeyDown.modelOn.on = false; // turn off highlighted model
-            handleKeyDown.modelOn = null; // no highlighted model
-            handleKeyDown.whichOn = -1; // nothing highlighted
-            break;
-        case "ArrowRight": // select next triangle set
-            highlightModel(modelEnum.TRIANGLES,(handleKeyDown.whichOn+1) % numTriangleSets);
-            break;
-        case "ArrowLeft": // select previous triangle set
-            highlightModel(modelEnum.TRIANGLES,(handleKeyDown.whichOn > 0) ? handleKeyDown.whichOn-1 : numTriangleSets-1);
-            break;
-        case "ArrowUp": // select next ellipsoid
-            highlightModel(modelEnum.ELLIPSOID,(handleKeyDown.whichOn+1) % numEllipsoids);
-            break;
-        case "ArrowDown": // select previous ellipsoid
-            highlightModel(modelEnum.ELLIPSOID,(handleKeyDown.whichOn > 0) ? handleKeyDown.whichOn-1 : numEllipsoids-1);
-            break;
-            
         // view change
         case "KeyA": // translate view left, rotate left with shift
             Center = vec3.add(Center,Center,vec3.scale(temp,viewRight,viewDelta));
@@ -393,28 +391,33 @@ function setupWebGL() {
  
 } // end setupWebGL
 
+var objects;
+function addEllipsoid(x, y, z, a, b, c, color, shininess) {
+    var object = {
+        x: x, y: y, z: z, a: a, b: b, c: c,
+        ambient: [color[0] * 0.38, color[1] * 0.38, color[2] * 0.38],
+        diffuse: color,
+        specular: [0.22, 0.22, 0.22],
+        n: shininess || 24
+    };
+
+    objects.push(object);
+    return object;  
+}
+
 // Generate the Centipede Part 2 scene.
 function makeCentipedeScene() {
-    var objects = [];
-    centipedeSegments = [];
-    centipedePath = [];
+    objects = [];
+    centipedes = [];
     mushroomCells = new Set();
+    mushrooms = new Map();
 
-    centipedeHead = { col: 16, row: 0 };
-    centipedeDirection = Math.random() < 0.5 ? -1 : 1;
-    centipedeVerticalDirection = 1;
-    function addEllipsoid(x, y, z, a, b, c, color, shininess) {
-        var object = {
-            x: x, y: y, z: z, a: a, b: b, c: c,
-            ambient: [color[0] * 0.38, color[1] * 0.38, color[2] * 0.38],
-            diffuse: color,
-            specular: [0.22, 0.22, 0.22],
-            n: shininess || 24
-        };
+    var initialHead = { col: 16, row: 0 };
+    var initialDirection = Math.random() < 0.5 ? -1 : 1;
 
-        objects.push(object);
-        return object;  
-    }
+    var initialSegments = [];
+    var initialPath = [];
+
 
     // Playing field
     addEllipsoid(
@@ -447,7 +450,7 @@ function makeCentipedeScene() {
             var z = row - 14.5;
 
             // Mushroom stem
-            addEllipsoid(
+            var stem = addEllipsoid(
                 x, -0.16, z,
                 0.13, 0.24, 0.13,
                 [0.78, 0.68, 0.48],
@@ -455,12 +458,21 @@ function makeCentipedeScene() {
             );
 
             // Mushroom cap
-            addEllipsoid(
+            var cap = addEllipsoid(
                 x, 0.13, z,
                 0.34, 0.23, 0.34,
                 [0.82, 0.12, 0.16],
                 20
             );
+
+            // Store mushroom health and visual references.
+            mushrooms.set(row + "," + chosenColumns[m], {
+                row: row,
+                col: chosenColumns[m],
+                hits: 0,
+                stem: stem,
+                cap: cap
+            });
         }
     }
 
@@ -472,20 +484,28 @@ function makeCentipedeScene() {
             ? [0.95, 0.55, 0.12]
             : [0.18, 0.72, 0.30];
 
-        var col = centipedeHead.col - segment * centipedeDirection;
-        var row = centipedeHead.row;
+        var col = initialHead.col - segment * initialDirection;
+        var row = initialHead.row;
 
         var x = col - 15.5;
         var z = row - 14.5;
 
         addEllipsoid(x, 0.28, z, 0.43, 0.38, 0.43, bodyColor, 28);
 
-        // Save a reference to this segment for animation.
-        centipedeSegments.push(objects[objects.length - 1]);
-
-        // Remember the initial position of each segment.
-        centipedePath.push({ col: col, row: row });
+        initialSegments.push(objects[objects.length - 1]);
+        initialPath.push({ col: col, row: row });
     }
+
+    // Register the original centipede.
+    centipedes.push({
+        segments: initialSegments,
+        path: initialPath,
+        head: initialHead,
+        direction: initialDirection,
+        verticalDirection: 1,
+        stepDelay: 100,
+        lastStep: 0
+    });
 
     // Player bug blaster
     blasterBase = addEllipsoid(
@@ -495,95 +515,98 @@ function makeCentipedeScene() {
     );
 
     blasterBarrel = addEllipsoid(
-        0, 0.43, 13.0,
-        0.20, 0.52, 0.20,
+        0, -0.02, 23.0,
+        0.20, 0.20, 0.52,
         [0.30, 0.68, 1.0], 36
     );
 
+    // Player projectile (hidden until fired)
+    shotObject = addEllipsoid(
+        0, 0.35, 1000,
+        0.12, 0.35, 0.12,
+        [1.0, 0.9, 0.15],
+        32
+    );
+    
     return objects;
 }
 
-// Move the head and update the body positions.
-function updateCentipede() {
+function updateCentipede(centipede) {
+    var segments = centipede.segments;
+    var path = centipede.path;
 
-    var nextCol = centipedeHead.col + centipedeDirection;
-    var nextRow = centipedeHead.row;
+    // Single-segment centipedes move faster.
+    centipede.stepDelay = segments.length === 1 ? 50 : 100;
 
-    // Check whether the head can continue horizontally.
+    if (segments.length === 0) return;
+
+    var nextCol = centipede.head.col + centipede.direction;
+    var nextRow = centipede.head.row;
+
     var hitEdge = nextCol < 0 || nextCol >= 32;
     var hitMushroom = !hitEdge &&
         mushroomCells.has(nextRow + "," + nextCol);
 
     if (hitEdge || hitMushroom) {
 
-        // Change rows and reverse horizontal direction.
-        centipedeHead.row += centipedeVerticalDirection;
-        centipedeDirection *= -1;
+        centipede.head.row += centipede.verticalDirection;
+        centipede.direction *= -1;
 
-        // Reverse vertical movement at the bottom boundary.
-        if (centipedeHead.row >= 29) {
-            centipedeHead.row = 29;
-            centipedeVerticalDirection = -1;
+        if (centipede.head.row >= 29) {
+            centipede.head.row = 29;
+            centipede.verticalDirection = -1;
         }
 
-        // Reverse vertical movement at the top row the
-        // centipede is allowed to reach.
-        if (centipedeHead.row <= 0) {
-            centipedeHead.row = 0;
-            centipedeVerticalDirection = 1;
+        if (centipede.head.row <= 0) {
+            centipede.head.row = 0;
+            centipede.verticalDirection = 1;
         }
 
-        // Record the vertical movement.
-        centipedePath.unshift({
-            col: centipedeHead.col,
-            row: centipedeHead.row
+        path.unshift({
+            col: centipede.head.col,
+            row: centipede.head.row
         });
 
-        // If a mushroom occupies the entry cell, skip another row.
         while (mushroomCells.has(
-            centipedeHead.row + "," + centipedeHead.col
+            centipede.head.row + "," + centipede.head.col
         )) {
+            var skippedRow =
+                centipede.head.row + centipede.verticalDirection;
 
-            var skippedRow = centipedeHead.row + centipedeVerticalDirection;
-
-            // Do not move outside the board.
             if (skippedRow < 0 || skippedRow >= 30) {
-                centipedeVerticalDirection *= -1;
-                skippedRow = centipedeHead.row + centipedeVerticalDirection;
+                centipede.verticalDirection *= -1;
+                skippedRow =
+                    centipede.head.row + centipede.verticalDirection;
             }
 
-            centipedeHead.row = skippedRow;
+            centipede.head.row = skippedRow;
 
-            centipedePath.unshift({
-                col: centipedeHead.col,
-                row: centipedeHead.row
+            path.unshift({
+                col: centipede.head.col,
+                row: centipede.head.row
             });
         }
 
     } else {
+        centipede.head.col = nextCol;
 
-        // Normal horizontal movement.
-        centipedeHead.col = nextCol;
-
-        centipedePath.unshift({
-            col: centipedeHead.col,
-            row: centipedeHead.row
+        path.unshift({
+            col: centipede.head.col,
+            row: centipede.head.row
         });
     }
 
-    // Update every body segment to follow the path.
-    for (var i = 0; i < centipedeSegments.length; i++) {
+    for (var i = 0; i < segments.length; i++) {
+        var segment = segments[i];
 
-        var position = centipedePath[i];
+        if (!segment) continue;
 
-        if (position == null) continue;
-
-        var segment = centipedeSegments[i];
+        var position = path[i];
+        if (!position) continue;
 
         var targetX = position.col - 15.5;
         var targetZ = position.row - 14.5;
 
-        // Translate the original ellipsoid to its new grid position.
         vec3.set(
             segment.translation,
             targetX - segment.x,
@@ -592,8 +615,7 @@ function updateCentipede() {
         );
     }
 
-    // Keep enough history for all 12 segments.
-    centipedePath.length = centipedeSegments.length;
+    path.length = segments.length;
 }
 
 function updateBugBlaster(timestamp) {
@@ -677,18 +699,24 @@ function updateBugBlaster(timestamp) {
         playerZ - blasterBarrel.z
     );
 
-    // Check for centipede collisions.
-    if (timestamp >= playerInvulnerableUntil) {
-        for (var segment of centipedeSegments) {
+    // Check for collisions with all centipedes.
+    for (var c = 0; c < centipedes.length; c++) {
+        var centipede = centipedes[c];
+
+        for (var i = 0; i < centipede.segments.length; i++) {
+            var segment = centipede.segments[i];
+
+            if (!segment) continue;
+
             var segmentX = segment.x + segment.translation[0];
             var segmentZ = segment.z + segment.translation[2];
 
-            var distanceX = Math.abs(playerX - segmentX);
-            var distanceZ = Math.abs(playerZ - segmentZ);
-
-            if (distanceX < 1.15 && distanceZ < 1.05) {
+            if (
+                Math.abs(playerX - segmentX) < 0.85 &&
+                Math.abs(playerZ - segmentZ) < 0.85
+            ) {
                 loseLife(timestamp);
-                break;
+                return;
             }
         }
     }
@@ -731,88 +759,394 @@ function loseLife(timestamp) {
     playerInvulnerableUntil = timestamp + 1500;
 }
 
+function createBugBlasterShot() {
+    if (activeShot !== null || gameOver) {
+        return;
+    }
+
+    activeShot = {
+        x: playerX,
+        z: playerZ - 0.8
+    };
+
+    vec3.set(
+        shotObject.translation,
+        activeShot.x - shotObject.x,
+        0,
+        activeShot.z - shotObject.z
+    );
+
+    lastShotUpdate = 0;
+}
+
+function updateBugBlasterShot(timestamp) {
+    if (activeShot === null) {
+        return;
+    }
+
+    var dt = lastShotUpdate === 0
+        ? 0
+        : Math.min((timestamp - lastShotUpdate) / 1000, 0.05);
+
+    lastShotUpdate = timestamp;
+
+    // Move the projectile toward the top of the board.
+    activeShot.z -= shotSpeed * dt;
+
+    // Check for mushroom collisions.
+    for (var cell of mushrooms.keys()) {
+        var mushroom = mushrooms.get(cell);
+
+        var mushroomX = mushroom.col - 15.5;
+        var mushroomZ = mushroom.row - 14.5;
+
+        if (
+            Math.abs(activeShot.x - mushroomX) < 0.40 &&
+            Math.abs(activeShot.z - mushroomZ) < 0.50
+        ) {
+            hitMushroom(cell);
+
+            activeShot = null;
+            vec3.set(shotObject.translation, 0, 0, 1000);
+            return;
+        }
+    }
+
+    // Check for centipede collisions.
+    for (var c = 0; c < centipedes.length; c++) {
+        var centipede = centipedes[c];
+
+        for (var i = 0; i < centipede.segments.length; i++) {
+            var segment = centipede.segments[i];
+
+            if (!segment) continue;
+
+            var segmentX = segment.x + segment.translation[0];
+            var segmentZ = segment.z + segment.translation[2];
+
+            if (
+                Math.abs(activeShot.x - segmentX) < 0.50 &&
+                Math.abs(activeShot.z - segmentZ) < 0.50
+            ) {
+                destroyCentipedeSegment(c, i);
+
+                activeShot = null;
+                vec3.set(shotObject.translation, 0, 0, 1000);
+                return;
+            }
+        }
+    }
+
+    // Remove the shot when it leaves the playing field.
+    if (activeShot.z < -15) {
+        activeShot = null;
+        vec3.set(shotObject.translation, 0, 0, 1000);
+        return;
+    }
+
+    // Update projectile position.
+    vec3.set(
+        shotObject.translation,
+        activeShot.x - shotObject.x,
+        0,
+        activeShot.z - shotObject.z
+    );
+}
+
+function hitMushroom(cell) {
+    var mushroom = mushrooms.get(cell);
+
+    if (!mushroom) {
+        return;
+    }
+
+    mushroom.hits++;
+
+    // Change the cap color based on damage.
+    var colors = [
+        [0.82, 0.12, 0.16], // Original
+        [0.95, 0.48, 0.12], // One hit
+        [0.95, 0.78, 0.12], // Two hits
+        [0.55, 0.35, 0.15]  // Three hits
+    ];
+
+    if (mushroom.hits >= 4) {
+        // Hide the mushroom after four hits.
+        vec3.set(mushroom.stem.translation, 0, 0, 1000);
+        vec3.set(mushroom.cap.translation, 0, 0, 1000);
+
+        mushrooms.delete(cell);
+        mushroomCells.delete(cell);
+    } else {
+        mushroom.cap.diffuse = colors[mushroom.hits];
+        mushroom.cap.ambient = [
+            colors[mushroom.hits][0] * 0.38,
+            colors[mushroom.hits][1] * 0.38,
+            colors[mushroom.hits][2] * 0.38
+        ];
+    }
+}
+
+function destroyCentipedeSegment(centipedeIndex, segmentIndex) {
+
+    var centipede = centipedes[centipedeIndex];
+    if (!centipede) return;
+
+    var segment = centipede.segments[segmentIndex];
+    if (!segment) return;
+
+    // Get the destroyed segment's grid position.
+    var segmentX = segment.x + segment.translation[0];
+    var segmentZ = segment.z + segment.translation[2];
+
+    var col = Math.round(segmentX + 15.5);
+    var row = Math.round(segmentZ + 14.5);
+
+    // Hide the destroyed segment.
+    vec3.set(segment.translation, 0, 0, 1000);
+
+    // Turn it into a mushroom.
+    createMushroomAt(col, row);
+
+    // HEAD HIT
+    if (segmentIndex === 0) {
+
+        centipede.segments.shift();
+        centipede.path.shift();
+
+        if (centipede.segments.length === 0) {
+            centipedes.splice(centipedeIndex, 1);
+            return;
+        }
+
+        centipede.head = {
+            col: centipede.path[0].col,
+            row: centipede.path[0].row
+        };
+
+        var newHead = centipede.segments[0];
+
+        newHead.diffuse = [0.95, 0.55, 0.12];
+        newHead.ambient = [0.361, 0.209, 0.046];
+
+        return;
+    }
+
+    // MIDDLE SEGMENT HIT
+    // Everything behind the destroyed segment becomes another centipede.
+    var newSegments = centipede.segments.splice(segmentIndex + 1);
+    var newPath = centipede.path.splice(segmentIndex + 1);
+
+    // Remove the destroyed segment from the original chain.
+    centipede.segments.splice(segmentIndex, 1);
+    centipede.path.splice(segmentIndex, 1);
+
+    // Create the new chain if segments remain behind the hit.
+    if (newSegments.length > 0) {
+
+        var newHead = newSegments[0];
+
+        newHead.diffuse = [0.95, 0.55, 0.12];
+        newHead.ambient = [0.361, 0.209, 0.046];
+
+        centipedes.push({
+            segments: newSegments,
+            path: newPath,
+            head: {
+                col: newPath[0].col,
+                row: newPath[0].row
+            },
+            direction: -centipede.direction,
+            verticalDirection: centipede.verticalDirection,
+            stepDelay: newSegments.length === 1 ? 50 : 100,
+            lastStep: centipede.lastStep
+        });
+    }
+
+    // If the original chain has no segments left, remove it.
+    if (centipede.segments.length === 0) {
+        centipedes.splice(centipedeIndex, 1);
+    }
+}
+
+function createMushroomAt(col, row) {
+    var cell = row + "," + col;
+
+    // Don't create a mushroom where one already exists.
+    if (mushrooms.has(cell)) return;
+
+    var x = col - 15.5;
+    var z = row - 14.5;
+
+    var stem = addEllipsoid(
+        x, -0.16, z,
+        0.13, 0.24, 0.13,
+        [0.78, 0.68, 0.48],
+        12
+    );
+
+    var cap = addEllipsoid(
+        x, 0.13, z,
+        0.34, 0.23, 0.34,
+        [0.82, 0.12, 0.16],
+        20
+    );
+
+    // Register both new ellipsoids with the renderer.
+    registerDynamicEllipsoid(stem);
+    registerDynamicEllipsoid(cap);
+
+    mushrooms.set(cell, {
+        row: row,
+        col: col,
+        hits: 0,
+        stem: stem,
+        cap: cap
+    });
+
+    mushroomCells.add(cell);
+}
+
+
+
+function registerDynamicEllipsoid(ellipsoid) {
+
+    // Initialize transformations.
+    ellipsoid.on = false;
+    ellipsoid.translation = vec3.fromValues(0, 0, 0);
+    ellipsoid.xAxis = vec3.fromValues(1, 0, 0);
+    ellipsoid.yAxis = vec3.fromValues(0, 1, 0);
+    ellipsoid.center = vec3.fromValues(
+        ellipsoid.x,
+        ellipsoid.y,
+        ellipsoid.z
+    );
+
+    // Generate ellipsoid geometry.
+    var model = makeEllipsoid(ellipsoid, 32);
+
+    // Create vertex buffer.
+    var vertexBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffer);
+    gl.bufferData(
+        gl.ARRAY_BUFFER,
+        new Float32Array(model.vertices),
+        gl.STATIC_DRAW
+    );
+    vertexBuffers.push(vertexBuffer);
+
+    // Create normal buffer.
+    var normalBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, normalBuffer);
+    gl.bufferData(
+        gl.ARRAY_BUFFER,
+        new Float32Array(model.normals),
+        gl.STATIC_DRAW
+    );
+    normalBuffers.push(normalBuffer);
+
+    // Store triangle count.
+    triSetSizes.push(model.triangles.length);
+
+    // Create triangle index buffer.
+    var triangleBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, triangleBuffer);
+    gl.bufferData(
+        gl.ELEMENT_ARRAY_BUFFER,
+        new Uint16Array(model.triangles),
+        gl.STATIC_DRAW
+    );
+    triangleBuffers.push(triangleBuffer);
+
+    if (!inputEllipsoids.includes(ellipsoid)) {
+        inputEllipsoids.push(ellipsoid);
+    }
+    // Update the number of rendered ellipsoids.
+    numEllipsoids++;
+}
+
+// make an ellipsoid, with numLongSteps longitudes.
+// start with a sphere of radius 1 at origin
+// Returns verts, tris and normals.
+function makeEllipsoid(currEllipsoid,numLongSteps) {
+    
+    try {
+        if (numLongSteps % 2 != 0)
+            throw "in makeSphere: uneven number of longitude steps!";
+        else if (numLongSteps < 4)
+            throw "in makeSphere: number of longitude steps too small!";
+        else { // good number longitude steps
+        
+            console.log("ellipsoid xyz: " + currEllipsoid.x + " " + currEllipsoid.y + " " + currEllipsoid.z);
+            
+            // make vertices
+            var ellipsoidVertices = [0,-1,0]; // vertices to return, init to south pole
+            var angleIncr = (Math.PI+Math.PI) / numLongSteps; // angular increment 
+            var latLimitAngle = angleIncr * (Math.floor(numLongSteps/4)-1); // start/end lat angle
+            var latRadius, latY; // radius and Y at current latitude
+            for (var latAngle=-latLimitAngle; latAngle<=latLimitAngle; latAngle+=angleIncr) {
+                latRadius = Math.cos(latAngle); // radius of current latitude
+                latY = Math.sin(latAngle); // height at current latitude
+                for (var longAngle=0; longAngle<2*Math.PI; longAngle+=angleIncr) // for each long
+                    ellipsoidVertices.push(latRadius*Math.sin(longAngle),latY,latRadius*Math.cos(longAngle));
+            } // end for each latitude
+            ellipsoidVertices.push(0,1,0); // add north pole
+            ellipsoidVertices = ellipsoidVertices.map(function(val,idx) { // position and scale ellipsoid
+                switch (idx % 3) {
+                    case 0: // x
+                        return(val*currEllipsoid.a+currEllipsoid.x);
+                    case 1: // y
+                        return(val*currEllipsoid.b+currEllipsoid.y);
+                    case 2: // z
+                        return(val*currEllipsoid.c+currEllipsoid.z);
+                } // end switch
+            }); 
+
+            // make normals using the ellipsoid gradient equation
+            // resulting normals are unnormalized: we rely on shaders to normalize
+            var ellipsoidNormals = ellipsoidVertices.slice(); // start with a copy of the transformed verts
+            ellipsoidNormals = ellipsoidNormals.map(function(val,idx) { // calculate each normal
+                switch (idx % 3) {
+                    case 0: // x
+                        return(2/(currEllipsoid.a*currEllipsoid.a) * (val-currEllipsoid.x));
+                    case 1: // y
+                        return(2/(currEllipsoid.b*currEllipsoid.b) * (val-currEllipsoid.y));
+                    case 2: // z
+                        return(2/(currEllipsoid.c*currEllipsoid.c) * (val-currEllipsoid.z));
+                } // end switch
+            }); 
+            
+            // make triangles, from south pole to middle latitudes to north pole
+            var ellipsoidTriangles = []; // triangles to return
+            for (var whichLong=1; whichLong<numLongSteps; whichLong++) // south pole
+                ellipsoidTriangles.push(0,whichLong,whichLong+1);
+            ellipsoidTriangles.push(0,numLongSteps,1); // longitude wrap tri
+            var llVertex; // lower left vertex in the current quad
+            for (var whichLat=0; whichLat<(numLongSteps/2 - 2); whichLat++) { // middle lats
+                for (var whichLong=0; whichLong<numLongSteps-1; whichLong++) {
+                    llVertex = whichLat*numLongSteps + whichLong + 1;
+                    ellipsoidTriangles.push(llVertex,llVertex+numLongSteps,llVertex+numLongSteps+1);
+                    ellipsoidTriangles.push(llVertex,llVertex+numLongSteps+1,llVertex+1);
+                } // end for each longitude
+                ellipsoidTriangles.push(llVertex+1,llVertex+numLongSteps+1,llVertex+2);
+                ellipsoidTriangles.push(llVertex+1,llVertex+2,llVertex-numLongSteps+2);
+            } // end for each latitude
+            for (var whichLong=llVertex+2; whichLong<llVertex+numLongSteps+1; whichLong++) // north pole
+                ellipsoidTriangles.push(whichLong,ellipsoidVertices.length/3-1,whichLong+1);
+            ellipsoidTriangles.push(ellipsoidVertices.length/3-2,ellipsoidVertices.length/3-1,
+                                    ellipsoidVertices.length/3-numLongSteps-1); // longitude wrap
+        } // end if good number longitude steps
+        return({vertices:ellipsoidVertices, normals:ellipsoidNormals, triangles:ellipsoidTriangles});
+    } // end try
+    
+    catch(e) {
+        console.log(e);
+    } // end catch
+} // end make ellipsoid
+
 // read models in, load them into webgl buffers
 function loadModels() {
     lightMapTexture = loadTexture("https://ncsucgclass.github.io/prog4/lightmap.gif");
-
-    // make an ellipsoid, with numLongSteps longitudes.
-    // start with a sphere of radius 1 at origin
-    // Returns verts, tris and normals.
-    function makeEllipsoid(currEllipsoid,numLongSteps) {
-        
-        try {
-            if (numLongSteps % 2 != 0)
-                throw "in makeSphere: uneven number of longitude steps!";
-            else if (numLongSteps < 4)
-                throw "in makeSphere: number of longitude steps too small!";
-            else { // good number longitude steps
-            
-                console.log("ellipsoid xyz: " + currEllipsoid.x + " " + currEllipsoid.y + " " + currEllipsoid.z);
-                
-                // make vertices
-                var ellipsoidVertices = [0,-1,0]; // vertices to return, init to south pole
-                var angleIncr = (Math.PI+Math.PI) / numLongSteps; // angular increment 
-                var latLimitAngle = angleIncr * (Math.floor(numLongSteps/4)-1); // start/end lat angle
-                var latRadius, latY; // radius and Y at current latitude
-                for (var latAngle=-latLimitAngle; latAngle<=latLimitAngle; latAngle+=angleIncr) {
-                    latRadius = Math.cos(latAngle); // radius of current latitude
-                    latY = Math.sin(latAngle); // height at current latitude
-                    for (var longAngle=0; longAngle<2*Math.PI; longAngle+=angleIncr) // for each long
-                        ellipsoidVertices.push(latRadius*Math.sin(longAngle),latY,latRadius*Math.cos(longAngle));
-                } // end for each latitude
-                ellipsoidVertices.push(0,1,0); // add north pole
-                ellipsoidVertices = ellipsoidVertices.map(function(val,idx) { // position and scale ellipsoid
-                    switch (idx % 3) {
-                        case 0: // x
-                            return(val*currEllipsoid.a+currEllipsoid.x);
-                        case 1: // y
-                            return(val*currEllipsoid.b+currEllipsoid.y);
-                        case 2: // z
-                            return(val*currEllipsoid.c+currEllipsoid.z);
-                    } // end switch
-                }); 
-
-                // make normals using the ellipsoid gradient equation
-                // resulting normals are unnormalized: we rely on shaders to normalize
-                var ellipsoidNormals = ellipsoidVertices.slice(); // start with a copy of the transformed verts
-                ellipsoidNormals = ellipsoidNormals.map(function(val,idx) { // calculate each normal
-                    switch (idx % 3) {
-                        case 0: // x
-                            return(2/(currEllipsoid.a*currEllipsoid.a) * (val-currEllipsoid.x));
-                        case 1: // y
-                            return(2/(currEllipsoid.b*currEllipsoid.b) * (val-currEllipsoid.y));
-                        case 2: // z
-                            return(2/(currEllipsoid.c*currEllipsoid.c) * (val-currEllipsoid.z));
-                    } // end switch
-                }); 
-                
-                // make triangles, from south pole to middle latitudes to north pole
-                var ellipsoidTriangles = []; // triangles to return
-                for (var whichLong=1; whichLong<numLongSteps; whichLong++) // south pole
-                    ellipsoidTriangles.push(0,whichLong,whichLong+1);
-                ellipsoidTriangles.push(0,numLongSteps,1); // longitude wrap tri
-                var llVertex; // lower left vertex in the current quad
-                for (var whichLat=0; whichLat<(numLongSteps/2 - 2); whichLat++) { // middle lats
-                    for (var whichLong=0; whichLong<numLongSteps-1; whichLong++) {
-                        llVertex = whichLat*numLongSteps + whichLong + 1;
-                        ellipsoidTriangles.push(llVertex,llVertex+numLongSteps,llVertex+numLongSteps+1);
-                        ellipsoidTriangles.push(llVertex,llVertex+numLongSteps+1,llVertex+1);
-                    } // end for each longitude
-                    ellipsoidTriangles.push(llVertex+1,llVertex+numLongSteps+1,llVertex+2);
-                    ellipsoidTriangles.push(llVertex+1,llVertex+2,llVertex-numLongSteps+2);
-                } // end for each latitude
-                for (var whichLong=llVertex+2; whichLong<llVertex+numLongSteps+1; whichLong++) // north pole
-                    ellipsoidTriangles.push(whichLong,ellipsoidVertices.length/3-1,whichLong+1);
-                ellipsoidTriangles.push(ellipsoidVertices.length/3-2,ellipsoidVertices.length/3-1,
-                                        ellipsoidVertices.length/3-numLongSteps-1); // longitude wrap
-            } // end if good number longitude steps
-            return({vertices:ellipsoidVertices, normals:ellipsoidNormals, triangles:ellipsoidTriangles});
-        } // end try
-        
-        catch(e) {
-            console.log(e);
-        } // end catch
-    } // end make ellipsoid
     const CUSTOM_TRIANGLES_URL =
         "https://raw.githubusercontent.com/cpcervan/CSC_461_prog3_json/refs/heads/main/triangles.json";
         
@@ -1137,14 +1471,21 @@ function setupShaders() {
 // render the loaded model
 function renderModels(timestamp) {
     
-    // Move the centipede at a fixed interval instead of every frame.
-    if (!gameOver && timestamp - lastCentipedeStep >= centipedeStepDelay) {
-        updateCentipede();
-        lastCentipedeStep = timestamp;
+    // Update each centipede independently.
+    if (!gameOver) {
+        for (var i = 0; i < centipedes.length; i++) {
+            var centipede = centipedes[i];
+
+            if (timestamp - centipede.lastStep >= centipede.stepDelay) {
+                updateCentipede(centipede);
+                centipede.lastStep = timestamp;
+            }
+        }
     }
 
     if (!gameOver) {
         updateBugBlaster(timestamp);
+        updateBugBlasterShot(timestamp);
     }
     
     // construct the model transform matrix, based on model state
@@ -1408,36 +1749,6 @@ function renderModels(timestamp) {
         // Restore depth writing
         gl.depthMask(true);
     }
-    // render each ellipsoid
-    var ellipsoid, instanceTransform = mat4.create(); // the current ellipsoid and material
-    
-    /*
-    for (var whichEllipsoid=0; whichEllipsoid<numEllipsoids; whichEllipsoid++) {
-        ellipsoid = inputEllipsoids[whichEllipsoid];
-        
-        // define model transform, premult with pvmMatrix, feed to vertex shader
-        makeModelTransform(ellipsoid);
-        pvmMatrix = mat4.multiply(pvmMatrix,pvMatrix,mMatrix); // premultiply with pv matrix
-        gl.uniformMatrix4fv(mMatrixULoc, false, mMatrix); // pass in model matrix
-        gl.uniformMatrix4fv(pvmMatrixULoc, false, pvmMatrix); // pass in project view model matrix
-
-        // reflectivity: feed to the fragment shader
-        gl.uniform3fv(ambientULoc,ellipsoid.ambient); // pass in the ambient reflectivity
-        gl.uniform3fv(diffuseULoc,ellipsoid.diffuse); // pass in the diffuse reflectivity
-        gl.uniform3fv(specularULoc,ellipsoid.specular); // pass in the specular reflectivity
-        gl.uniform1f(shininessULoc,ellipsoid.n); // pass in the specular exponent
-
-        gl.bindBuffer(gl.ARRAY_BUFFER,vertexBuffers[numTriangleSets+whichEllipsoid]); // activate vertex buffer
-        gl.vertexAttribPointer(vPosAttribLoc,3,gl.FLOAT,false,0,0); // feed vertex buffer to shader
-        gl.bindBuffer(gl.ARRAY_BUFFER,normalBuffers[numTriangleSets+whichEllipsoid]); // activate normal buffer
-        gl.vertexAttribPointer(vNormAttribLoc,3,gl.FLOAT,false,0,0); // feed normal buffer to shader
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,triangleBuffers[numTriangleSets+whichEllipsoid]); // activate tri buffer
-        
-        gl.uniform1i(useTextureULoc, 0);
-        // draw a transformed instance of the ellipsoid
-        gl.drawElements(gl.TRIANGLES,triSetSizes[numTriangleSets+whichEllipsoid],gl.UNSIGNED_SHORT,0); // render
-    } // end for each ellipsoid
-    */
 
     // Render all procedural ellipsoids.
     gl.disableVertexAttribArray(vUVAttribLoc);
