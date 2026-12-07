@@ -65,6 +65,26 @@ var centipedeVerticalDirection = 1;
 var centipedeStepDelay = 100; // milliseconds between movements
 var lastCentipedeStep = 0;
 
+// Player and game state
+var blasterBase = null;
+var blasterBarrel = null;
+
+var playerX = 0;
+var playerZ = 13.0;
+var playerSpeed = 7.0;
+
+var playerKeys = {
+    ArrowUp: false,
+    ArrowDown: false,
+    ArrowLeft: false,
+    ArrowRight: false
+};
+
+var lives = 3;
+var gameOver = false;
+var playerInvulnerableUntil = 0;
+var lastPlayerUpdate = 0;
+
 function loadTexture(texturePath) {
     var texture = gl.createTexture();
 
@@ -178,6 +198,13 @@ function handleKeyDown(event) {
     // highlight static variables
     handleKeyDown.whichOn = handleKeyDown.whichOn == undefined ? -1 : handleKeyDown.whichOn; // nothing selected initially
     handleKeyDown.modelOn = handleKeyDown.modelOn == undefined ? null : handleKeyDown.modelOn; // nothing selected initially
+
+    // Player movement keys
+    if (event.code in playerKeys) {
+        event.preventDefault();
+        playerKeys[event.code] = true;
+        return;
+    }
 
     switch (event.code) {
         
@@ -326,7 +353,11 @@ function setupWebGL() {
     
     // Set up keys
     document.onkeydown = handleKeyDown; // call this when key pressed
-
+    document.addEventListener("keyup", function(event) {
+        if (event.code in playerKeys) {
+            playerKeys[event.code] = false;
+        }
+    });
 
     var imageCanvas = document.getElementById("myImageCanvas"); // create a 2d canvas
       var cw = imageCanvas.width, ch = imageCanvas.height; 
@@ -373,24 +404,16 @@ function makeCentipedeScene() {
     centipedeDirection = Math.random() < 0.5 ? -1 : 1;
     centipedeVerticalDirection = 1;
     function addEllipsoid(x, y, z, a, b, c, color, shininess) {
-        objects.push({
-            x: x,
-            y: y,
-            z: z,
-            a: a,
-            b: b,
-            c: c,
-
-            ambient: [
-                color[0] * 0.38,
-                color[1] * 0.38,
-                color[2] * 0.38
-            ],
-
+        var object = {
+            x: x, y: y, z: z, a: a, b: b, c: c,
+            ambient: [color[0] * 0.38, color[1] * 0.38, color[2] * 0.38],
             diffuse: color,
             specular: [0.22, 0.22, 0.22],
             n: shininess || 24
-        });
+        };
+
+        objects.push(object);
+        return object;  
     }
 
     // Playing field
@@ -464,21 +487,17 @@ function makeCentipedeScene() {
         centipedePath.push({ col: col, row: row });
     }
 
-    // Player bug blaster.
-    // Base
-    addEllipsoid(
+    // Player bug blaster
+    blasterBase = addEllipsoid(
         0, -0.12, 13.0,
         0.72, 0.25, 0.62,
-        [0.18, 0.42, 0.88],
-        28
+        [0.18, 0.42, 0.88], 28
     );
 
-    // Barrel
-    addEllipsoid(
+    blasterBarrel = addEllipsoid(
         0, 0.43, 13.0,
         0.20, 0.52, 0.20,
-        [0.30, 0.68, 1.0],
-        36
+        [0.30, 0.68, 1.0], 36
     );
 
     return objects;
@@ -575,6 +594,141 @@ function updateCentipede() {
 
     // Keep enough history for all 12 segments.
     centipedePath.length = centipedeSegments.length;
+}
+
+function updateBugBlaster(timestamp) {
+    if (gameOver) return;
+    if (!Number.isFinite(playerX)) playerX = 0;
+    if (!Number.isFinite(playerZ)) playerZ = 13.0;
+    if (!Number.isFinite(playerSpeed)) playerSpeed = 7.0;
+    if (!Number.isFinite(lastPlayerUpdate)) lastPlayerUpdate = 0;
+    // Calculate elapsed time.
+    var dt = lastPlayerUpdate === 0
+        ? 0
+        : Math.min((timestamp - lastPlayerUpdate) / 1000, 0.05);
+
+    lastPlayerUpdate = timestamp;
+
+    // Calculate movement direction.
+    var dx = 0;
+    var dz = 0;
+
+    if (playerKeys.ArrowLeft)  dx -= 1;
+    if (playerKeys.ArrowRight) dx += 1;
+    if (playerKeys.ArrowUp)    dz -= 1;
+    if (playerKeys.ArrowDown)  dz += 1;
+
+    // Normalize diagonal movement.
+    var length = Math.sqrt(dx * dx + dz * dz);
+
+    if (length > 0) {
+        dx /= length;
+        dz /= length;
+    }
+
+    // Keep the blaster inside the board and bottom six rows.
+    function isBlocked(x, z) {
+        for (var cell of mushroomCells) {
+            var parts = cell.split(",");
+            var row = Number(parts[0]);
+            var col = Number(parts[1]);
+
+            var mushroomX = col - 15.5;
+            var mushroomZ = row - 14.5;
+
+            if (
+                Math.abs(x - mushroomX) < 1.06 &&
+                Math.abs(z - mushroomZ) < 0.96
+            ) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Test horizontal and vertical movement separately.
+    var nextX = Math.max(-15.28, Math.min(15.28,
+        playerX + dx * playerSpeed * dt));
+
+    var nextZ = Math.max(10.12, Math.min(13.88,
+        playerZ + dz * playerSpeed * dt));
+
+    if (!isBlocked(nextX, playerZ)) {
+        playerX = nextX;
+    }
+
+    if (!isBlocked(playerX, nextZ)) {
+        playerZ = nextZ;
+    }
+
+    // Move both parts of the blaster together.
+    vec3.set(
+        blasterBase.translation,
+        playerX - blasterBase.x,
+        0,
+        playerZ - blasterBase.z
+    );
+
+    vec3.set(
+        blasterBarrel.translation,
+        playerX - blasterBarrel.x,
+        0,
+        playerZ - blasterBarrel.z
+    );
+
+    // Check for centipede collisions.
+    if (timestamp >= playerInvulnerableUntil) {
+        for (var segment of centipedeSegments) {
+            var segmentX = segment.x + segment.translation[0];
+            var segmentZ = segment.z + segment.translation[2];
+
+            var distanceX = Math.abs(playerX - segmentX);
+            var distanceZ = Math.abs(playerZ - segmentZ);
+
+            if (distanceX < 1.15 && distanceZ < 1.05) {
+                loseLife(timestamp);
+                break;
+            }
+        }
+    }
+}
+
+function loseLife(timestamp) {
+    if (timestamp < playerInvulnerableUntil || gameOver) {
+        return;
+    }
+
+    lives--;
+
+    console.log("Blaster destroyed! Lives remaining: " + lives);
+
+    if (lives <= 0) {
+        gameOver = true;
+        console.log("GAME OVER");
+        return;
+    }
+
+    // Respawn at the starting position.
+    playerX = 0;
+    playerZ = 13.0;
+
+    vec3.set(
+        blasterBase.translation,
+        playerX - blasterBase.x,
+        0,
+        playerZ - blasterBase.z
+    );
+
+    vec3.set(
+        blasterBarrel.translation,
+        playerX - blasterBarrel.x,
+        0,
+        playerZ - blasterBarrel.z
+    );
+
+    // Prevent repeated hits immediately after respawning.
+    playerInvulnerableUntil = timestamp + 1500;
 }
 
 // read models in, load them into webgl buffers
@@ -737,6 +891,9 @@ function loadModels() {
             } // end for each triangle set 
         
             inputEllipsoids = makeCentipedeScene();; // read in the ellipsoids
+            console.log("Blaster base:", blasterBase);
+            console.log("Blaster barrel:", blasterBarrel);
+            console.log("Total ellipsoids:", inputEllipsoids.length);
 
             if (inputEllipsoids == String.null)
                 throw "Unable to load ellipsoids file!";
@@ -981,9 +1138,13 @@ function setupShaders() {
 function renderModels(timestamp) {
     
     // Move the centipede at a fixed interval instead of every frame.
-    if (timestamp - lastCentipedeStep >= centipedeStepDelay) {
+    if (!gameOver && timestamp - lastCentipedeStep >= centipedeStepDelay) {
         updateCentipede();
         lastCentipedeStep = timestamp;
+    }
+
+    if (!gameOver) {
+        updateBugBlaster(timestamp);
     }
     
     // construct the model transform matrix, based on model state
