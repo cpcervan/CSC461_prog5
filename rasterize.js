@@ -74,7 +74,7 @@ var blasterBarrel = null;
 
 var playerX = 0;
 var playerZ = 13.0;
-var playerSpeed = 7.0;
+var playerSpeed = 10.0;
 
 var playerKeys = {
     ArrowUp: false,
@@ -92,6 +92,43 @@ var shotObject = null;
 var activeShot = null;
 var shotSpeed = 50.0;
 var lastShotUpdate = 0;
+
+// Spider state
+var spiderObject = null;
+var spiderActive = false;
+var spiderX = 0;
+var spiderZ = 0;
+
+var spiderSpeed = 5.0;
+var spiderPath = [];
+var spiderPathIndex = 0;
+var lastSpiderUpdate = 0;
+
+var currentLevel = 1;
+var levelTransition = false;
+var levelTransitionStart = 0;
+var spiderSpawnedThisLevel = false;
+
+// Flea state
+var fleaObject = null;
+var fleaActive = false;
+var fleaX = 0;
+var fleaZ = 0;
+
+var fleaSpeed = 12.0;
+var fleaHit = false;
+var lastFleaUpdate = 0;
+var fleaDropChance = 0.25;
+
+// Scorpion state
+var scorpionObject = null;
+var scorpionActive = false;
+var scorpionX = 0;
+var scorpionZ = 0;
+var scorpionDirection = 1;
+
+var scorpionSpeed = 7.0;
+var lastScorpionUpdate = 0;
 
 function loadTexture(texturePath) {
     var texture = gl.createTexture();
@@ -504,7 +541,9 @@ function makeCentipedeScene() {
         direction: initialDirection,
         verticalDirection: 1,
         stepDelay: 100,
-        lastStep: 0
+        lastStep: 0,
+        poisoned: false,
+        poisonedDirection: 1
     });
 
     // Player bug blaster
@@ -527,6 +566,33 @@ function makeCentipedeScene() {
         [1.0, 0.9, 0.15],
         32
     );
+
+    // Spider (hidden until spawned)
+    spiderObject = addEllipsoid(
+        0, 0.25, 1000,
+        0.65, 0.35, 0.65,
+        [0.65, 0.15, 0.85],
+        24
+    );
+    //registerDynamicEllipsoid(spiderObject);
+
+    // Flea (hidden until spawned)
+    fleaObject = addEllipsoid(
+        0, 0.25, 1000,
+        0.28, 0.35, 0.28,
+        [0.25, 0.85, 0.35],
+        24
+    );
+    //registerDynamicEllipsoid(fleaObject);
+
+    // Scorpion (hidden until spawned)
+    scorpionObject = addEllipsoid(
+        0, 0.25, 1000,
+        0.65, 0.30, 0.35,
+        [0.90, 0.35, 0.12],
+        24
+    );
+    //registerDynamicEllipsoid(scorpionObject);
     
     return objects;
 }
@@ -536,16 +602,60 @@ function updateCentipede(centipede) {
     var path = centipede.path;
 
     // Single-segment centipedes move faster.
-    centipede.stepDelay = segments.length === 1 ? 50 : 100;
+    if (centipede.poisoned) {
+        centipede.stepDelay = 35;
+    } else if (segments.length === 1) {
+        centipede.stepDelay = 50;
+    } else {
+        centipede.stepDelay = 100;
+    }
 
     if (segments.length === 0) return;
 
     var nextCol = centipede.head.col + centipede.direction;
     var nextRow = centipede.head.row;
 
+    // Poisoned centipedes travel straight down.
+    if (centipede.poisoned) {
+        if (centipede.head.row >= 29) {
+            centipede.poisoned = false;
+        } else {
+            centipede.head.row++;
+
+            path.unshift({
+                col: centipede.head.col,
+                row: centipede.head.row
+            });
+
+            for (var i = 0; i < segments.length; i++) {
+                var segment = segments[i];
+                var position = path[i];
+
+                if (!segment || !position) continue;
+
+                vec3.set(
+                    segment.translation,
+                    position.col - 15.5 - segment.x,
+                    0,
+                    position.row - 14.5 - segment.z
+                );
+            }
+
+            path.length = segments.length;
+            return;
+        }
+    }
+
     var hitEdge = nextCol < 0 || nextCol >= 32;
-    var hitMushroom = !hitEdge &&
-        mushroomCells.has(nextRow + "," + nextCol);
+    var nextCell = nextRow + "," + nextCol;
+    var hitMushroom = !hitEdge && mushroomCells.has(nextCell);
+
+    var mushroom = mushrooms.get(nextCell);
+
+    if (mushroom && mushroom.poisoned) {
+        centipede.poisoned = true;
+        centipede.poisonedDirection = 1;
+    }
 
     if (hitEdge || hitMushroom) {
 
@@ -812,6 +922,22 @@ function updateBugBlasterShot(timestamp) {
         }
     }
 
+    // Flea collision
+    if (
+        fleaActive &&
+        Math.abs(activeShot.x - fleaX) < 0.55 &&
+        Math.abs(activeShot.z - fleaZ) < 0.65
+    ) {
+        if (!fleaHit) {
+            fleaHit = true;
+            fleaSpeed *= 2;
+        }
+
+        activeShot = null;
+        vec3.set(shotObject.translation, 0, 0, 1000);
+        return;
+    }
+
     // Check for centipede collisions.
     for (var c = 0; c < centipedes.length; c++) {
         var centipede = centipedes[c];
@@ -959,7 +1085,9 @@ function destroyCentipedeSegment(centipedeIndex, segmentIndex) {
             direction: -centipede.direction,
             verticalDirection: centipede.verticalDirection,
             stepDelay: newSegments.length === 1 ? 50 : 100,
-            lastStep: centipede.lastStep
+            lastStep: centipede.lastStep,
+            poisoned: centipede.poisoned,
+            poisonedDirection: centipede.poisonedDirection
         });
     }
 
@@ -1007,6 +1135,293 @@ function createMushroomAt(col, row) {
     mushroomCells.add(cell);
 }
 
+function spawnSpider() {
+    if (spiderActive || spiderSpawnedThisLevel) return;
+
+    spiderActive = true;
+    spiderSpawnedThisLevel = true;
+
+    // Start on a random side.
+    spiderX = Math.random() < 0.5 ? -16 : 16;
+    spiderZ = 7 + Math.random() * 5;
+
+    // Create a random polyline in the bottom third.
+    spiderPath = [];
+    spiderPathIndex = 0;
+
+    for (var i = 0; i < 8; i++) {
+        spiderPath.push({
+            x: -16 + Math.random() * 32,
+            z: 5 + Math.random() * 9
+        });
+    }
+
+    vec3.set(
+        spiderObject.translation,
+        spiderX - spiderObject.x,
+        0,
+        spiderZ - spiderObject.z
+    );
+}
+
+function updateSpider(timestamp) {
+    if (!spiderActive) return;
+
+    var dt = lastSpiderUpdate === 0
+        ? 0
+        : Math.min((timestamp - lastSpiderUpdate) / 1000, 0.05);
+
+    lastSpiderUpdate = timestamp;
+
+    var target = spiderPath[spiderPathIndex];
+
+    if (!target) {
+        removeSpider();
+        return;
+    }
+
+    var dx = target.x - spiderX;
+    var dz = target.z - spiderZ;
+
+    var distance = Math.sqrt(dx * dx + dz * dz);
+
+    if (distance < 0.25) {
+        spiderPathIndex++;
+
+        if (spiderPathIndex >= spiderPath.length) {
+            removeSpider();
+        }
+
+        return;
+    }
+
+    spiderX += (dx / distance) * spiderSpeed * dt;
+    spiderZ += (dz / distance) * spiderSpeed * dt;
+
+    vec3.set(
+        spiderObject.translation,
+        spiderX - spiderObject.x,
+        0,
+        spiderZ - spiderObject.z
+    );
+
+    // Eat mushrooms that the spider touches.
+    for (var cell of mushrooms.keys()) {
+        var mushroom = mushrooms.get(cell);
+
+        var mushroomX = mushroom.col - 15.5;
+        var mushroomZ = mushroom.row - 14.5;
+
+        if (
+            Math.abs(spiderX - mushroomX) < 0.75 &&
+            Math.abs(spiderZ - mushroomZ) < 0.75
+        ) {
+            vec3.set(mushroom.stem.translation, 0, 0, 1000);
+            vec3.set(mushroom.cap.translation, 0, 0, 1000);
+
+            mushrooms.delete(cell);
+            mushroomCells.delete(cell);
+        }
+    }
+
+    // Spider collision with the Bug Blaster.
+    if (
+        Math.abs(spiderX - playerX) < 1.0 &&
+        Math.abs(spiderZ - playerZ) < 1.0
+    ) {
+        loseLife(timestamp);
+    }
+}
+
+function removeSpider() {
+    spiderActive = false;
+    lastSpiderUpdate = 0;
+
+    vec3.set(
+        spiderObject.translation,
+        0, 0, 1000
+    );
+}
+
+function spawnFlea() {
+    if (fleaActive || currentLevel < 2 || gameOver) return;
+
+    // Choose a column between 1 and 30.
+    var col = 1 + Math.floor(Math.random() * 30);
+
+    fleaX = col - 15.5;
+    fleaZ = -14.5;
+
+    fleaHit = false;
+    fleaSpeed = 12.0;
+    lastFleaUpdate = 0;
+    fleaActive = true;
+
+    vec3.set(
+        fleaObject.translation,
+        fleaX - fleaObject.x,
+        0,
+        fleaZ - fleaObject.z
+    );
+}
+
+function updateFlea(timestamp) {
+    if (!fleaActive) return;
+
+    var dt = lastFleaUpdate === 0
+        ? 0
+        : Math.min((timestamp - lastFleaUpdate) / 1000, 0.05);
+
+    lastFleaUpdate = timestamp;
+
+    var previousRow = Math.floor(fleaZ + 14.5);
+
+    fleaZ += fleaSpeed * dt;
+
+    var currentRow = Math.floor(fleaZ + 14.5);
+
+    // Drop at most one mushroom per row.
+    if (currentRow > previousRow && currentRow < 29) {
+        var col = Math.round(fleaX + 15.5);
+        var cell = currentRow + "," + col;
+
+        if (!mushrooms.has(cell) && Math.random() < fleaDropChance) {
+            createMushroomAt(col, currentRow);
+        }
+    }
+
+    vec3.set(
+        fleaObject.translation,
+        fleaX - fleaObject.x,
+        0,
+        fleaZ - fleaObject.z
+    );
+
+    // Remove flea after it reaches the bottom.
+    if (fleaZ >= 14.5) {
+        removeFlea();
+    }
+}
+
+function removeFlea() {
+    fleaActive = false;
+    lastFleaUpdate = 0;
+
+    vec3.set(
+        fleaObject.translation,
+        0, 0, 1000
+    );
+}
+
+function countPlayerZoneMushrooms() {
+    var count = 0;
+
+    for (var mushroom of mushrooms.values()) {
+        if (mushroom.row >= 24 && mushroom.row <= 29) {
+            count++;
+        }
+    }
+
+    return count;
+}
+
+function spawnScorpion() {
+    if (scorpionActive || currentLevel < 2 || gameOver) return;
+
+    scorpionDirection = Math.random() < 0.5 ? 1 : -1;
+
+    scorpionX = scorpionDirection === 1 ? -16 : 16;
+
+    // Choose a random row in the top half.
+    var row = 3 + Math.floor(Math.random() * 12);
+    scorpionZ = row - 14.5;
+
+    scorpionSpeed = 7.0 + (currentLevel - 2) * 0.75;
+    lastScorpionUpdate = 0;
+    scorpionActive = true;
+
+    vec3.set(
+        scorpionObject.translation,
+        scorpionX - scorpionObject.x,
+        0,
+        scorpionZ - scorpionObject.z
+    );
+}
+
+function updateScorpion(timestamp) {
+    if (!scorpionActive) return;
+
+    var dt = lastScorpionUpdate === 0
+        ? 0
+        : Math.min((timestamp - lastScorpionUpdate) / 1000, 0.05);
+
+    lastScorpionUpdate = timestamp;
+
+    scorpionX += scorpionDirection * scorpionSpeed * dt;
+
+    vec3.set(
+        scorpionObject.translation,
+        scorpionX - scorpionObject.x,
+        0,
+        scorpionZ - scorpionObject.z
+    );
+
+    // Poison mushrooms the scorpion crosses.
+    for (var cell of mushrooms.keys()) {
+        var mushroom = mushrooms.get(cell);
+        var mushroomX = mushroom.col - 15.5;
+
+        if (
+            Math.abs(scorpionX - mushroomX) < 0.55 &&
+            Math.abs(scorpionZ - (mushroom.row - 14.5)) < 0.5
+        ) {
+            mushroom.poisoned = true;
+            mushroom.cap.diffuse = [0.55, 0.15, 0.75];
+            mushroom.cap.ambient = [0.21, 0.057, 0.285];
+        }
+    }
+
+    // Remove scorpion after it crosses the field.
+    if (scorpionX < -17 || scorpionX > 17) {
+        removeScorpion();
+    }
+}
+
+function removeScorpion() {
+    scorpionActive = false;
+    lastScorpionUpdate = 0;
+
+    vec3.set(
+        scorpionObject.translation,
+        0, 0, 1000
+    );
+}
+
+function checkLevelComplete(timestamp) {
+    if (centipedes.length === 0 && !levelTransition && !gameOver) {
+        levelTransition = true;
+        levelTransitionStart = timestamp;
+    }
+
+    if (levelTransition && timestamp - levelTransitionStart >= 2000) {
+        currentLevel++;
+
+        levelTransition = false;
+
+        // Reset level-specific enemy state.
+        spiderActive = false;
+        spiderSpawnedThisLevel = false;
+        fleaActive = false;
+        scorpionActive = false;
+
+        removeSpider();
+        removeFlea();
+        removeScorpion();
+
+        // Create a new centipede for the next level.
+        // We'll add this in the next step.
+    }
+}
 
 
 function registerDynamicEllipsoid(ellipsoid) {
@@ -1486,6 +1901,39 @@ function renderModels(timestamp) {
     if (!gameOver) {
         updateBugBlaster(timestamp);
         updateBugBlasterShot(timestamp);
+    }
+
+    if (!gameOver) {
+        updateSpider(timestamp);
+    }
+    if (!gameOver) {
+        updateFlea(timestamp);
+    }
+    if (!gameOver) {
+        updateScorpion(timestamp);
+    }
+    if (
+        !gameOver &&
+        currentLevel >= 2 &&
+        !fleaActive &&
+        countPlayerZoneMushrooms() < 5
+    ) {
+        spawnFlea();
+    }
+    if (
+        !gameOver &&
+        currentLevel >= 2 &&
+        !scorpionActive
+    ) {
+        spawnScorpion();
+    }
+    // TEMPORARY
+    if (
+        !gameOver &&
+        !spiderSpawnedThisLevel &&
+        timestamp > 3000
+    ) {
+        spawnSpider();
     }
     
     // construct the model transform matrix, based on model state
