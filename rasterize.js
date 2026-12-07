@@ -3,8 +3,8 @@
 /* assignment specific globals */
 const INPUT_TRIANGLES_URL = "https://ncsucgclass.github.io/prog4/triangles.json"; // triangles file loc
 const INPUT_ELLIPSOIDS_URL = "https://ncsucgclass.github.io/prog4/ellipsoids.json"; // ellipsoids file loc
-var defaultEye = vec3.fromValues(0,30,42);
-var defaultCenter = vec3.fromValues(0,0,0);
+var defaultEye = vec3.fromValues(0,25,25);
+var defaultCenter = vec3.fromValues(0,0,5);
 var defaultUp = vec3.fromValues(0,1,0);
 var lightAmbient = vec3.fromValues(1,1,1); // default light ambient emission
 var lightDiffuse = vec3.fromValues(1,1,1); // default light diffuse emission
@@ -52,6 +52,18 @@ var blendMode = 1; // 0 = replace, 1 = modulate
 var sortTransparency = false;
 
 var SHOW_ORIGINAL_TRIANGLE_MODELS = false;
+
+// Centipede animation state
+var centipedeSegments = [];
+var centipedePath = [];
+var mushroomCells = new Set();
+
+var centipedeHead = { col: 16, row: 0 };
+var centipedeDirection = Math.random() < 0.5 ? -1 : 1;
+var centipedeVerticalDirection = 1;
+
+var centipedeStepDelay = 100; // milliseconds between movements
+var lastCentipedeStep = 0;
 
 function loadTexture(texturePath) {
     var texture = gl.createTexture();
@@ -353,7 +365,13 @@ function setupWebGL() {
 // Generate the Centipede Part 2 scene.
 function makeCentipedeScene() {
     var objects = [];
+    centipedeSegments = [];
+    centipedePath = [];
+    mushroomCells = new Set();
 
+    centipedeHead = { col: 16, row: 0 };
+    centipedeDirection = Math.random() < 0.5 ? -1 : 1;
+    centipedeVerticalDirection = 1;
     function addEllipsoid(x, y, z, a, b, c, color, shininess) {
         objects.push({
             x: x,
@@ -400,6 +418,7 @@ function makeCentipedeScene() {
         }
 
         for (var m = 0; m < chosenColumns.length; m++) {
+            mushroomCells.add(row + "," + chosenColumns[m]);
 
             var x = chosenColumns[m] - 15.5;
             var z = row - 14.5;
@@ -430,14 +449,19 @@ function makeCentipedeScene() {
             ? [0.95, 0.55, 0.12]
             : [0.18, 0.72, 0.30];
 
-        addEllipsoid(
-            -5.0 + segment * 0.91,
-            0.28,
-            -12.3,
-            0.43, 0.38, 0.43,
-            bodyColor,
-            28
-        );
+        var col = centipedeHead.col - segment * centipedeDirection;
+        var row = centipedeHead.row;
+
+        var x = col - 15.5;
+        var z = row - 14.5;
+
+        addEllipsoid(x, 0.28, z, 0.43, 0.38, 0.43, bodyColor, 28);
+
+        // Save a reference to this segment for animation.
+        centipedeSegments.push(objects[objects.length - 1]);
+
+        // Remember the initial position of each segment.
+        centipedePath.push({ col: col, row: row });
     }
 
     // Player bug blaster.
@@ -458,6 +482,99 @@ function makeCentipedeScene() {
     );
 
     return objects;
+}
+
+// Move the head and update the body positions.
+function updateCentipede() {
+
+    var nextCol = centipedeHead.col + centipedeDirection;
+    var nextRow = centipedeHead.row;
+
+    // Check whether the head can continue horizontally.
+    var hitEdge = nextCol < 0 || nextCol >= 32;
+    var hitMushroom = !hitEdge &&
+        mushroomCells.has(nextRow + "," + nextCol);
+
+    if (hitEdge || hitMushroom) {
+
+        // Change rows and reverse horizontal direction.
+        centipedeHead.row += centipedeVerticalDirection;
+        centipedeDirection *= -1;
+
+        // Reverse vertical movement at the bottom boundary.
+        if (centipedeHead.row >= 29) {
+            centipedeHead.row = 29;
+            centipedeVerticalDirection = -1;
+        }
+
+        // Reverse vertical movement at the top row the
+        // centipede is allowed to reach.
+        if (centipedeHead.row <= 0) {
+            centipedeHead.row = 0;
+            centipedeVerticalDirection = 1;
+        }
+
+        // Record the vertical movement.
+        centipedePath.unshift({
+            col: centipedeHead.col,
+            row: centipedeHead.row
+        });
+
+        // If a mushroom occupies the entry cell, skip another row.
+        while (mushroomCells.has(
+            centipedeHead.row + "," + centipedeHead.col
+        )) {
+
+            var skippedRow = centipedeHead.row + centipedeVerticalDirection;
+
+            // Do not move outside the board.
+            if (skippedRow < 0 || skippedRow >= 30) {
+                centipedeVerticalDirection *= -1;
+                skippedRow = centipedeHead.row + centipedeVerticalDirection;
+            }
+
+            centipedeHead.row = skippedRow;
+
+            centipedePath.unshift({
+                col: centipedeHead.col,
+                row: centipedeHead.row
+            });
+        }
+
+    } else {
+
+        // Normal horizontal movement.
+        centipedeHead.col = nextCol;
+
+        centipedePath.unshift({
+            col: centipedeHead.col,
+            row: centipedeHead.row
+        });
+    }
+
+    // Update every body segment to follow the path.
+    for (var i = 0; i < centipedeSegments.length; i++) {
+
+        var position = centipedePath[i];
+
+        if (position == null) continue;
+
+        var segment = centipedeSegments[i];
+
+        var targetX = position.col - 15.5;
+        var targetZ = position.row - 14.5;
+
+        // Translate the original ellipsoid to its new grid position.
+        vec3.set(
+            segment.translation,
+            targetX - segment.x,
+            0,
+            targetZ - segment.z
+        );
+    }
+
+    // Keep enough history for all 12 segments.
+    centipedePath.length = centipedeSegments.length;
 }
 
 // read models in, load them into webgl buffers
@@ -861,7 +978,13 @@ function setupShaders() {
 } // end setup shaders
 
 // render the loaded model
-function renderModels() {
+function renderModels(timestamp) {
+    
+    // Move the centipede at a fixed interval instead of every frame.
+    if (timestamp - lastCentipedeStep >= centipedeStepDelay) {
+        updateCentipede();
+        lastCentipedeStep = timestamp;
+    }
     
     // construct the model transform matrix, based on model state
     function makeModelTransform(currModel) {
