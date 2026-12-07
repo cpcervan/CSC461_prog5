@@ -137,6 +137,17 @@ var nextExtraLifeScore = 12000;
 var regeneratingMushrooms = [];
 var lastMushroomRegeneration = 0;
 
+// Audio system
+var audioContext = null;
+var soundEnabled = true;
+
+var explosions = [];
+var explosionColors = [
+    [1.0, 0.35, 0.05],
+    [1.0, 0.8, 0.1],
+    [1.0, 0.15, 0.05]
+];
+
 function loadTexture(texturePath) {
     var texture = gl.createTexture();
 
@@ -212,6 +223,7 @@ function getJSONFile(url,descr) {
 
 // does stuff when keys are pressed
 function handleKeyDown(event) { 
+    initializeAudio();
     
     const modelEnum = {TRIANGLES: "triangles", ELLIPSOID: "ellipsoid"}; // enumerated model type
     const dirEnum = {NEGATIVE: -1, POSITIVE: 1}; // enumerated rotation direction
@@ -264,6 +276,7 @@ function handleKeyDown(event) {
 
         if (!event.repeat && activeShot === null && !gameOver) {
             createBugBlasterShot();
+            playSound("fire");
         }
 
         return;
@@ -607,6 +620,12 @@ function makeCentipedeScene() {
 }
 
 function updateCentipede(centipede) {
+    if (centipede.poisoned || centipede.segments.length === 1) {
+        playSound("fastCentipede");
+    } else {
+        playSound("centipede");
+    }
+
     var segments = centipede.segments;
     var path = centipede.path;
 
@@ -854,7 +873,8 @@ function loseLife(timestamp) {
     }
 
     addScore(bonusMushrooms * 5);
-
+    createExplosion(playerX, playerZ, [0.2, 0.5, 1.0]);
+    playSound("death");
     lives--;
 
     console.log("Lives remaining:", lives);
@@ -933,9 +953,10 @@ function updateBugBlasterShot(timestamp) {
             fleaSpeed *= 2;
         } else {
             addScore(200);
+            createExplosion(fleaX, fleaZ, [0.2, 1.0, 0.4]);
             removeFlea();
         }
-
+        playSound("enemyHit");
         activeShot = null;
         vec3.set(shotObject.translation, 0, 0, 1000);
         return;
@@ -948,8 +969,9 @@ function updateBugBlasterShot(timestamp) {
         Math.abs(activeShot.z - scorpionZ) < 0.65
     ) {
         addScore(1000);
+        createExplosion(scorpionX, scorpionZ, [1.0, 0.4, 0.1]);
         removeScorpion();
-
+        playSound("enemyHit");
         activeShot = null;
         vec3.set(shotObject.translation, 0, 0, 1000);
         return;
@@ -973,9 +995,9 @@ function updateBugBlasterShot(timestamp) {
         } else {
             addScore(900);
         }
-
+        createExplosion(spiderX, spiderZ, [0.8, 0.2, 1.0]);
         removeSpider();
-
+        playSound("enemyHit");
         activeShot = null;
         vec3.set(shotObject.translation, 0, 0, 1000);
         return;
@@ -997,8 +1019,13 @@ function updateBugBlasterShot(timestamp) {
                 Math.abs(activeShot.x - segmentX) < 0.50 &&
                 Math.abs(activeShot.z - segmentZ) < 0.50
             ) {
+                createExplosion(
+                    activeShot.x,
+                    activeShot.z,
+                    [0.2, 1.0, 0.3]
+                );
                 destroyCentipedeSegment(c, i);
-
+                playSound("enemyHit");
                 activeShot = null;
                 vec3.set(shotObject.translation, 0, 0, 1000);
                 return;
@@ -1192,6 +1219,8 @@ function spawnSpider() {
     spiderActive = true;
     spiderSpawnedThisLevel = true;
 
+    playSound("spider");
+
     // Start on a random side.
     spiderX = Math.random() < 0.5 ? -16 : 16;
     spiderZ = 7 + Math.random() * 5;
@@ -1308,6 +1337,8 @@ function spawnFlea() {
     lastFleaUpdate = 0;
     fleaActive = true;
 
+    playSound("flea");
+
     vec3.set(
         fleaObject.translation,
         fleaX - fleaObject.x,
@@ -1390,6 +1421,8 @@ function spawnScorpion() {
     scorpionSpeed = 7.0 + (currentLevel - 2) * 0.75;
     lastScorpionUpdate = 0;
     scorpionActive = true;
+
+    playSound("scorpion");
 
     vec3.set(
         scorpionObject.translation,
@@ -1605,6 +1638,7 @@ function addScore(points) {
     // Award an extra life for every 12,000 points.
     while (score >= nextExtraLifeScore) {
         lives++;
+        playSound("extraLife");
         nextExtraLifeScore += 12000;
 
         console.log("Extra life! Lives:", lives);
@@ -1619,7 +1653,7 @@ function regenerateMushrooms(timestamp) {
     lastMushroomRegeneration = timestamp;
 
     var mushroom = regeneratingMushrooms.shift();
-
+    playSound("regenerate");
     mushroom.hits = 0;
     mushroom.poisoned = false;
 
@@ -1698,6 +1732,156 @@ function resetAfterPlayerDeath(timestamp) {
     playerInvulnerableUntil = timestamp + 1500;
 }
 
+function initializeAudio() {
+    if (!audioContext) {
+        audioContext = new (window.AudioContext || window.webkitAudioContext)();
+    }
+
+    if (audioContext.state === "suspended") {
+        audioContext.resume();
+    }
+}
+
+function playTone(frequency, duration, type, volume, delay) {
+    if (!soundEnabled || !audioContext) return;
+
+    var oscillator = audioContext.createOscillator();
+    var gain = audioContext.createGain();
+
+    var startTime = audioContext.currentTime + (delay || 0);
+
+    oscillator.type = type || "square";
+    oscillator.frequency.setValueAtTime(frequency, startTime);
+
+    gain.gain.setValueAtTime(volume || 0.08, startTime);
+    gain.gain.exponentialRampToValueAtTime(
+        0.001,
+        startTime + duration
+    );
+
+    oscillator.connect(gain);
+    gain.connect(audioContext.destination);
+
+    oscillator.start(startTime);
+    oscillator.stop(startTime + duration);
+}
+
+function playSound(name) {
+    if (!audioContext || !soundEnabled) return;
+
+    switch (name) {
+        case "fire":
+            playTone(700, 0.08, "square", 0.07);
+            playTone(400, 0.10, "square", 0.05, 0.06);
+            break;
+
+        case "centipede":
+            playTone(180, 0.07, "square", 0.035);
+            break;
+
+        case "fastCentipede":
+            playTone(300, 0.045, "square", 0.04);
+            break;
+
+        case "spider":
+            playTone(110, 0.15, "triangle", 0.035);
+            break;
+
+        case "flea":
+            playTone(650, 0.08, "sawtooth", 0.04);
+            break;
+
+        case "scorpion":
+            playTone(240, 0.10, "sawtooth", 0.035);
+            break;
+
+        case "enemyHit":
+            playTone(180, 0.12, "sawtooth", 0.08);
+            playTone(90, 0.18, "square", 0.06, 0.08);
+            break;
+
+        case "death":
+            playTone(300, 0.25, "sawtooth", 0.08);
+            playTone(150, 0.35, "sawtooth", 0.07, 0.20);
+            break;
+
+        case "regenerate":
+            playTone(500, 0.08, "sine", 0.035);
+            playTone(700, 0.10, "sine", 0.035, 0.08);
+            break;
+
+        case "extraLife":
+            playTone(500, 0.12, "square", 0.06);
+            playTone(700, 0.12, "square", 0.06, 0.12);
+            playTone(1000, 0.20, "square", 0.06, 0.24);
+            break;
+    }
+}
+
+function createExplosion(x, z, color) {
+    var particles = [];
+
+    for (var i = 0; i < 8; i++) {
+        var angle = (Math.PI * 2 * i) / 8;
+        var speed = 2.0 + Math.random() * 3.0;
+
+        var particle = addEllipsoid(
+            x, 0.35, z,
+            0.12, 0.12, 0.12,
+            color || explosionColors[
+                Math.floor(Math.random() * explosionColors.length)
+            ],
+            12
+        );
+
+        registerDynamicEllipsoid(particle);
+
+        particles.push({
+            object: particle,
+            vx: Math.cos(angle) * speed,
+            vz: Math.sin(angle) * speed
+        });
+    }
+
+    explosions.push({
+        particles: particles,
+        startTime: null,
+        duration: 350
+    });
+}
+
+function updateExplosions(timestamp) {
+    for (var i = explosions.length - 1; i >= 0; i--) {
+        var explosion = explosions[i];
+
+        if (explosion.startTime === null) {
+            explosion.startTime = timestamp;
+        }
+
+        var elapsed = timestamp - explosion.startTime;
+        var progress = Math.min(elapsed / explosion.duration, 1);
+
+        for (var p of explosion.particles) {
+            var particle = p.object;
+
+            particle.translation[0] += p.vx * 0.016;
+            particle.translation[2] += p.vz * 0.016;
+
+            var scale = 1 - progress;
+            particle.a = 0.12 * scale;
+            particle.b = 0.12 * scale;
+            particle.c = 0.12 * scale;
+        }
+
+        if (progress >= 1) {
+            for (var p of explosion.particles) {
+                vec3.set(p.object.translation, 0, 0, 1000);
+            }
+
+            explosions.splice(i, 1);
+        }
+    }
+}
 
 function registerDynamicEllipsoid(ellipsoid) {
 
@@ -2161,6 +2345,7 @@ function setupShaders() {
 // render the loaded model
 function renderModels(timestamp) {
     regenerateMushrooms(timestamp);
+    updateExplosions(timestamp);
     // Update each centipede independently.
     if (!gameOver) {
         for (var i = 0; i < centipedes.length; i++) {
