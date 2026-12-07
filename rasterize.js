@@ -3,9 +3,9 @@
 /* assignment specific globals */
 const INPUT_TRIANGLES_URL = "https://ncsucgclass.github.io/prog4/triangles.json"; // triangles file loc
 const INPUT_ELLIPSOIDS_URL = "https://ncsucgclass.github.io/prog4/ellipsoids.json"; // ellipsoids file loc
-var defaultEye = vec3.fromValues(0.5,0.5,-0.5); // default eye position in world space
-var defaultCenter = vec3.fromValues(0.5,0.5,0.5); // default view direction in world space
-var defaultUp = vec3.fromValues(0,1,0); // default view up vector
+var defaultEye = vec3.fromValues(0,30,42);
+var defaultCenter = vec3.fromValues(0,0,0);
+var defaultUp = vec3.fromValues(0,1,0);
 var lightAmbient = vec3.fromValues(1,1,1); // default light ambient emission
 var lightDiffuse = vec3.fromValues(1,1,1); // default light diffuse emission
 var lightSpecular = vec3.fromValues(1,1,1); // default light specular emission
@@ -50,6 +50,8 @@ var Center = vec3.clone(defaultCenter); // view direction in world space
 var Up = vec3.clone(defaultUp); // view up vector in world space
 var blendMode = 1; // 0 = replace, 1 = modulate
 var sortTransparency = false;
+
+var SHOW_ORIGINAL_TRIANGLE_MODELS = false;
 
 function loadTexture(texturePath) {
     var texture = gl.createTexture();
@@ -348,6 +350,116 @@ function setupWebGL() {
  
 } // end setupWebGL
 
+// Generate the Centipede Part 2 scene.
+function makeCentipedeScene() {
+    var objects = [];
+
+    function addEllipsoid(x, y, z, a, b, c, color, shininess) {
+        objects.push({
+            x: x,
+            y: y,
+            z: z,
+            a: a,
+            b: b,
+            c: c,
+
+            ambient: [
+                color[0] * 0.38,
+                color[1] * 0.38,
+                color[2] * 0.38
+            ],
+
+            diffuse: color,
+            specular: [0.22, 0.22, 0.22],
+            n: shininess || 24
+        });
+    }
+
+    // Playing field
+    addEllipsoid(
+        0, -0.48, 0,
+        160.4, 0.16, 150.4,
+        [0.055, 0.075, 0.12],
+        8
+    );
+
+    // Mushroom field: 32 columns and 30 rows.
+    // Rows 0-2 and 26-29 are empty.
+    // Two mushrooms per eligible row = 46 mushrooms.
+
+    for (var row = 3; row < 26; row++) {
+
+        var chosenColumns = [];
+
+        while (chosenColumns.length < 2) {
+            var col = Math.floor(Math.random() * 32);
+
+            if (chosenColumns.indexOf(col) === -1) {
+                chosenColumns.push(col);
+            }
+        }
+
+        for (var m = 0; m < chosenColumns.length; m++) {
+
+            var x = chosenColumns[m] - 15.5;
+            var z = row - 14.5;
+
+            // Mushroom stem
+            addEllipsoid(
+                x, -0.16, z,
+                0.13, 0.24, 0.13,
+                [0.78, 0.68, 0.48],
+                12
+            );
+
+            // Mushroom cap
+            addEllipsoid(
+                x, 0.13, z,
+                0.34, 0.23, 0.34,
+                [0.82, 0.12, 0.16],
+                20
+            );
+        }
+    }
+
+    // Centipede: 12 segments.
+    for (var segment = 0; segment < 12; segment++) {
+
+        var bodyColor =
+            segment === 0
+            ? [0.95, 0.55, 0.12]
+            : [0.18, 0.72, 0.30];
+
+        addEllipsoid(
+            -5.0 + segment * 0.91,
+            0.28,
+            -12.3,
+            0.43, 0.38, 0.43,
+            bodyColor,
+            28
+        );
+    }
+
+    // Player bug blaster.
+    // Base
+    addEllipsoid(
+        0, -0.12, 13.0,
+        0.72, 0.25, 0.62,
+        [0.18, 0.42, 0.88],
+        28
+    );
+
+    // Barrel
+    addEllipsoid(
+        0, 0.43, 13.0,
+        0.20, 0.52, 0.20,
+        [0.30, 0.68, 1.0],
+        36
+    );
+
+    return objects;
+}
+
 // read models in, load them into webgl buffers
 function loadModels() {
     lightMapTexture = loadTexture("https://ncsucgclass.github.io/prog4/lightmap.gif");
@@ -364,7 +476,7 @@ function loadModels() {
                 throw "in makeSphere: number of longitude steps too small!";
             else { // good number longitude steps
             
-                console.log("ellipsoid xyz: "+ ellipsoid.x +" "+ ellipsoid.y +" "+ ellipsoid.z);
+                console.log("ellipsoid xyz: " + currEllipsoid.x + " " + currEllipsoid.y + " " + currEllipsoid.z);
                 
                 // make vertices
                 var ellipsoidVertices = [0,-1,0]; // vertices to return, init to south pole
@@ -486,7 +598,10 @@ function loadModels() {
                 gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(inputTriangles[whichSet].glNormals),gl.STATIC_DRAW); // data in
                 uvBuffers[whichSet] = gl.createBuffer();
                 gl.bindBuffer(gl.ARRAY_BUFFER, uvBuffers[whichSet]);
-                gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(inputTriangles[whichSet].uvs.flat()), gl.STATIC_DRAW);
+                var setUVs = inputTriangles[whichSet].uvs
+                    ? inputTriangles[whichSet].uvs.flat()
+                    : new Array(numVerts * 2).fill(0);
+                gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(setUVs), gl.STATIC_DRAW);
                 
                 // set up the triangle index array, adjusting indices across sets
                 inputTriangles[whichSet].glTriangles = []; // flat index list for webgl
@@ -504,7 +619,7 @@ function loadModels() {
                 textures[whichSet] = loadTexture("https://ncsucgclass.github.io/prog4/" + inputTriangles[whichSet].material.texture);
             } // end for each triangle set 
         
-            inputEllipsoids = getJSONFile(INPUT_ELLIPSOIDS_URL,"ellipsoids"); // read in the ellipsoids
+            inputEllipsoids = makeCentipedeScene();; // read in the ellipsoids
 
             if (inputEllipsoids == String.null)
                 throw "Unable to load ellipsoids file!";
@@ -789,7 +904,16 @@ function renderModels() {
     
     // set up projection and view
     // mat4.fromScaling(hMatrix,vec3.fromValues(-1,1,1)); // create handedness matrix
-    mat4.perspective(pMatrix,0.5*Math.PI,1,0.1,10); // create projection matrix
+    var canvas = document.getElementById("myWebGLCanvas");
+    var aspect = canvas.width / canvas.height;
+
+    mat4.perspective(
+        pMatrix,
+        55 * Math.PI / 180,
+        aspect,
+        0.1,
+        150
+    );
     mat4.lookAt(vMatrix,Eye,Center,Up); // create view matrix
     mat4.multiply(pvMatrix,pvMatrix,pMatrix); // projection
     mat4.multiply(pvMatrix,pvMatrix,vMatrix); // projection * view
@@ -967,39 +1091,39 @@ function renderModels() {
             );
         }
     }
-    
-    var opaqueSets = [];
-    var transparentSets = [];
-    for (var i = 0; i < numTriangleSets; i++) {
-        var alpha = inputTriangles[i].material.alpha ?? 1.0;
+    if (SHOW_ORIGINAL_TRIANGLE_MODELS) {
+        var opaqueSets = [];
+        var transparentSets = [];
+        for (var i = 0; i < numTriangleSets; i++) {
+            var alpha = inputTriangles[i].material.alpha ?? 1.0;
 
-        if (alpha >= 1.0) {
-            opaqueSets.push(i);
+            if (alpha >= 1.0) {
+                opaqueSets.push(i);
+            }
+            else {
+                transparentSets.push(i);
+            }
+        }
+
+        gl.depthMask(true);
+        for (var i = 0; i < opaqueSets.length; i++) {
+            drawTriangleSet(opaqueSets[i]);
+        }
+        gl.depthMask(false);
+        if (sortTransparency) {
+            var triangles = getTransparentTriangles();
+            triangles = sortTransparentTriangles(triangles);
+
+            drawSortedTransparentTriangles(triangles);
         }
         else {
-            transparentSets.push(i);
+            for (var i = 0; i < transparentSets.length; i++) {
+                drawTriangleSet(transparentSets[i]);
+            }
         }
+        // Restore depth writing
+        gl.depthMask(true);
     }
-
-    gl.depthMask(true);
-    for (var i = 0; i < opaqueSets.length; i++) {
-        drawTriangleSet(opaqueSets[i]);
-    }
-    gl.depthMask(false);
-    if (sortTransparency) {
-        var triangles = getTransparentTriangles();
-        triangles = sortTransparentTriangles(triangles);
-
-        drawSortedTransparentTriangles(triangles);
-    }
-    else {
-        for (var i = 0; i < transparentSets.length; i++) {
-            drawTriangleSet(transparentSets[i]);
-        }
-    }
-    // Restore depth writing
-    gl.depthMask(true);
-    
     // render each ellipsoid
     var ellipsoid, instanceTransform = mat4.create(); // the current ellipsoid and material
     
@@ -1030,6 +1154,46 @@ function renderModels() {
         gl.drawElements(gl.TRIANGLES,triSetSizes[numTriangleSets+whichEllipsoid],gl.UNSIGNED_SHORT,0); // render
     } // end for each ellipsoid
     */
+
+    // Render all procedural ellipsoids.
+    gl.disableVertexAttribArray(vUVAttribLoc);
+    gl.vertexAttrib2f(vUVAttribLoc, 0, 0);
+
+    for (var whichEllipsoid = 0; whichEllipsoid < numEllipsoids; whichEllipsoid++) {
+        ellipsoid = inputEllipsoids[whichEllipsoid];
+
+        makeModelTransform(ellipsoid);
+
+        mat4.multiply(pvmMatrix, pvMatrix, mMatrix);
+
+        gl.uniformMatrix4fv(mMatrixULoc, false, mMatrix);
+        gl.uniformMatrix4fv(pvmMatrixULoc, false, pvmMatrix);
+
+        gl.uniform3fv(ambientULoc, ellipsoid.ambient);
+        gl.uniform3fv(diffuseULoc, ellipsoid.diffuse);
+        gl.uniform3fv(specularULoc, ellipsoid.specular);
+
+        gl.uniform1f(shininessULoc, ellipsoid.n);
+        gl.uniform1f(alphaULoc, 1.0);
+
+        gl.uniform3fv(eyePositionULoc, Eye);
+
+        gl.uniform1i(useTextureULoc, 0);
+        gl.uniform1i(useLightMapLoc, false);
+
+        var bufferIndex = numTriangleSets + whichEllipsoid;
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffers[bufferIndex]);
+        gl.vertexAttribPointer(vPosAttribLoc, 3, gl.FLOAT, false, 0, 0);
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, normalBuffers[bufferIndex]);
+        gl.vertexAttribPointer(vNormAttribLoc, 3, gl.FLOAT, false, 0, 0);
+
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, triangleBuffers[bufferIndex]);
+        gl.drawElements(gl.TRIANGLES, triSetSizes[bufferIndex], gl.UNSIGNED_SHORT, 0);
+    }
+
+    gl.enableVertexAttribArray(vUVAttribLoc);
 } // end render model
 
 
