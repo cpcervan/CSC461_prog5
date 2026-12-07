@@ -90,7 +90,7 @@ var lastPlayerUpdate = 0;
 
 var shotObject = null;
 var activeShot = null;
-var shotSpeed = 50.0;
+var shotSpeed = 100.0;
 var lastShotUpdate = 0;
 
 // Spider state
@@ -1397,29 +1397,152 @@ function removeScorpion() {
     );
 }
 
+function createCentipedeParts(level) {
+    centipedes = [];
+
+    var soloCount = level - 1;
+    var chainCount = 13 - level;
+
+    // Positions for solitary heads.
+    var soloStarts = [
+        { col: 4, row: 0 },
+        { col: 28, row: 1 }
+    ];
+
+    // Create the solitary, fast-moving heads.
+    for (var i = 0; i < soloCount; i++) {
+        var start = soloStarts[i];
+        var direction = Math.random() < 0.5 ? -1 : 1;
+
+        var head = addEllipsoid(
+            start.col - 15.5,
+            0.28,
+            start.row - 14.5,
+            0.43, 0.38, 0.43,
+            [0.95, 0.55, 0.12],
+            28
+        );
+
+        registerDynamicEllipsoid(head);
+
+        centipedes.push({
+            segments: [head],
+            path: [{ col: start.col, row: start.row }],
+            head: { col: start.col, row: start.row },
+            direction: direction,
+            verticalDirection: 1,
+            stepDelay: 50,
+            lastStep: 0,
+            poisoned: false,
+            poisonedDirection: 1
+        });
+    }
+
+    // Create the remaining connected centipede.
+    var chainHead = { col: 16, row: 2 };
+    var chainDirection = Math.random() < 0.5 ? -1 : 1;
+
+    var segments = [];
+    var path = [];
+
+    for (var j = 0; j < chainCount; j++) {
+        var col = chainHead.col - j * chainDirection;
+        var row = chainHead.row;
+
+        var segment = addEllipsoid(
+            col - 15.5,
+            0.28,
+            row - 14.5,
+            0.43, 0.38, 0.43,
+            j === 0
+                ? [0.95, 0.55, 0.12]
+                : [0.18, 0.72, 0.30],
+            28
+        );
+
+        registerDynamicEllipsoid(segment);
+
+        segments.push(segment);
+        path.push({ col: col, row: row });
+    }
+
+    centipedes.push({
+        segments: segments,
+        path: path,
+        head: chainHead,
+        direction: chainDirection,
+        verticalDirection: 1,
+        stepDelay: 100,
+        lastStep: 0,
+        poisoned: false,
+        poisonedDirection: 1
+    });
+}
+
+function changeLevelColors(level) {
+    var colors = [
+        [0.82, 0.12, 0.16], // Level 1
+        [0.15, 0.45, 0.90], // Level 2
+        [0.85, 0.65, 0.12]  // Level 3
+    ];
+
+    var color = colors[(level - 1) % colors.length];
+
+    // Change every mushroom without changing its health or poison status.
+    for (var mushroom of mushrooms.values()) {
+        var mushroomColor = mushroom.poisoned
+            ? [color[0] * 0.55, color[1] * 0.35, Math.min(1, color[2] + 0.35)]
+            : color;
+
+        mushroom.cap.diffuse = mushroomColor;
+        mushroom.cap.ambient = [
+            mushroomColor[0] * 0.38,
+            mushroomColor[1] * 0.38,
+            mushroomColor[2] * 0.38
+        ];
+    }
+
+    // Change special enemy colors without moving or removing them.
+    var enemyColors = [
+        [0.65, 0.15, 0.85],
+        [0.15, 0.85, 0.85],
+        [0.95, 0.65, 0.15]
+    ];
+
+    var enemyColor = enemyColors[(level - 1) % enemyColors.length];
+
+    var enemies = [spiderObject, fleaObject, scorpionObject];
+
+    for (var enemy of enemies) {
+        enemy.diffuse = enemyColor;
+        enemy.ambient = [
+            enemyColor[0] * 0.38,
+            enemyColor[1] * 0.38,
+            enemyColor[2] * 0.38
+        ];
+    }
+}
+
 function checkLevelComplete(timestamp) {
     if (centipedes.length === 0 && !levelTransition && !gameOver) {
         levelTransition = true;
         levelTransitionStart = timestamp;
     }
 
-    if (levelTransition && timestamp - levelTransitionStart >= 2000) {
+    if (
+        levelTransition &&
+        timestamp - levelTransitionStart >= 2000
+    ) {
         currentLevel++;
+
+        changeLevelColors(currentLevel);
+        createCentipedeParts(currentLevel);
+
+        spiderSpawnedThisLevel = false;
 
         levelTransition = false;
 
-        // Reset level-specific enemy state.
-        spiderActive = false;
-        spiderSpawnedThisLevel = false;
-        fleaActive = false;
-        scorpionActive = false;
-
-        removeSpider();
-        removeFlea();
-        removeScorpion();
-
-        // Create a new centipede for the next level.
-        // We'll add this in the next step.
+        console.log("Level:", currentLevel);
     }
 }
 
@@ -1905,11 +2028,7 @@ function renderModels(timestamp) {
 
     if (!gameOver) {
         updateSpider(timestamp);
-    }
-    if (!gameOver) {
         updateFlea(timestamp);
-    }
-    if (!gameOver) {
         updateScorpion(timestamp);
     }
     if (
@@ -1935,6 +2054,10 @@ function renderModels(timestamp) {
     ) {
         spawnSpider();
     }
+
+    if (!gameOver) {
+    checkLevelComplete(timestamp);
+}
     
     // construct the model transform matrix, based on model state
     function makeModelTransform(currModel) {
