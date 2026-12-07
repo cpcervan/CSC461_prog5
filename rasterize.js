@@ -130,6 +130,13 @@ var scorpionDirection = 1;
 var scorpionSpeed = 7.0;
 var lastScorpionUpdate = 0;
 
+// Scoring
+var score = 0;
+var nextExtraLifeScore = 12000;
+
+var regeneratingMushrooms = [];
+var lastMushroomRegeneration = 0;
+
 function loadTexture(texturePath) {
     var texture = gl.createTexture();
 
@@ -507,8 +514,10 @@ function makeCentipedeScene() {
                 row: row,
                 col: chosenColumns[m],
                 hits: 0,
+                poisoned: false,
                 stem: stem,
-                cap: cap
+                cap: cap,
+                originalColor: [0.82, 0.12, 0.16]
             });
         }
     }
@@ -833,40 +842,31 @@ function updateBugBlaster(timestamp) {
 }
 
 function loseLife(timestamp) {
-    if (timestamp < playerInvulnerableUntil || gameOver) {
-        return;
+    if (timestamp < playerInvulnerableUntil || gameOver) return;
+
+    // Award 5 points for every damaged or poisoned mushroom.
+    var bonusMushrooms = 0;
+
+    for (var mushroom of mushrooms.values()) {
+        if (mushroom.hits > 0 || mushroom.poisoned) {
+            bonusMushrooms++;
+        }
     }
+
+    addScore(bonusMushrooms * 5);
 
     lives--;
 
-    console.log("Blaster destroyed! Lives remaining: " + lives);
+    console.log("Lives remaining:", lives);
 
     if (lives <= 0) {
+        lives = 0;
         gameOver = true;
         console.log("GAME OVER");
         return;
     }
 
-    // Respawn at the starting position.
-    playerX = 0;
-    playerZ = 13.0;
-
-    vec3.set(
-        blasterBase.translation,
-        playerX - blasterBase.x,
-        0,
-        playerZ - blasterBase.z
-    );
-
-    vec3.set(
-        blasterBarrel.translation,
-        playerX - blasterBarrel.x,
-        0,
-        playerZ - blasterBarrel.z
-    );
-
-    // Prevent repeated hits immediately after respawning.
-    playerInvulnerableUntil = timestamp + 1500;
+    resetAfterPlayerDeath(timestamp);
 }
 
 function createBugBlasterShot() {
@@ -931,7 +931,50 @@ function updateBugBlasterShot(timestamp) {
         if (!fleaHit) {
             fleaHit = true;
             fleaSpeed *= 2;
+        } else {
+            addScore(200);
+            removeFlea();
         }
+
+        activeShot = null;
+        vec3.set(shotObject.translation, 0, 0, 1000);
+        return;
+    }
+
+    // Scorpion collision
+    if (
+        scorpionActive &&
+        Math.abs(activeShot.x - scorpionX) < 0.75 &&
+        Math.abs(activeShot.z - scorpionZ) < 0.65
+    ) {
+        addScore(1000);
+        removeScorpion();
+
+        activeShot = null;
+        vec3.set(shotObject.translation, 0, 0, 1000);
+        return;
+    }
+
+    // Spider collision
+    if (
+        spiderActive &&
+        Math.abs(activeShot.x - spiderX) < 0.85 &&
+        Math.abs(activeShot.z - spiderZ) < 0.85
+    ) {
+        var distance = Math.sqrt(
+            Math.pow(spiderX - playerX, 2) +
+            Math.pow(spiderZ - playerZ, 2)
+        );
+
+        if (distance > 12) {
+            addScore(300);
+        } else if (distance > 6) {
+            addScore(600);
+        } else {
+            addScore(900);
+        }
+
+        removeSpider();
 
         activeShot = null;
         vec3.set(shotObject.translation, 0, 0, 1000);
@@ -997,6 +1040,7 @@ function hitMushroom(cell) {
     ];
 
     if (mushroom.hits >= 4) {
+        addScore(1);
         // Hide the mushroom after four hits.
         vec3.set(mushroom.stem.translation, 0, 0, 1000);
         vec3.set(mushroom.cap.translation, 0, 0, 1000);
@@ -1028,6 +1072,11 @@ function destroyCentipedeSegment(centipedeIndex, segmentIndex) {
     var col = Math.round(segmentX + 15.5);
     var row = Math.round(segmentZ + 14.5);
 
+    if (segmentIndex === 0) {
+        addScore(100); // Head
+    } else {
+        addScore(10);  // Body
+    }
     // Hide the destroyed segment.
     vec3.set(segment.translation, 0, 0, 1000);
 
@@ -1128,8 +1177,10 @@ function createMushroomAt(col, row) {
         row: row,
         col: col,
         hits: 0,
+        poisoned: false,
         stem: stem,
-        cap: cap
+        cap: cap,
+        originalColor: [0.82, 0.12, 0.16]
     });
 
     mushroomCells.add(cell);
@@ -1544,6 +1595,107 @@ function checkLevelComplete(timestamp) {
 
         console.log("Level:", currentLevel);
     }
+}
+
+function addScore(points) {
+    score += points;
+
+    console.log("Score:", score);
+
+    // Award an extra life for every 12,000 points.
+    while (score >= nextExtraLifeScore) {
+        lives++;
+        nextExtraLifeScore += 12000;
+
+        console.log("Extra life! Lives:", lives);
+    }
+}
+
+function regenerateMushrooms(timestamp) {
+    if (regeneratingMushrooms.length === 0) return;
+
+    if (timestamp - lastMushroomRegeneration < 150) return;
+
+    lastMushroomRegeneration = timestamp;
+
+    var mushroom = regeneratingMushrooms.shift();
+
+    mushroom.hits = 0;
+    mushroom.poisoned = false;
+
+    mushroom.cap.diffuse = mushroom.originalColor;
+    mushroom.cap.ambient = [
+        mushroom.originalColor[0] * 0.38,
+        mushroom.originalColor[1] * 0.38,
+        mushroom.originalColor[2] * 0.38
+    ];
+}
+
+function resetAfterPlayerDeath(timestamp) {
+    // Remove all special enemies.
+    removeSpider();
+    removeFlea();
+    removeScorpion();
+
+    // Reset all damaged mushrooms.
+    regeneratingMushrooms = [];
+
+    for (var mushroom of mushrooms.values()) {
+        if (mushroom.hits > 0 || mushroom.poisoned) {
+            regeneratingMushrooms.push(mushroom);
+        }
+    }
+
+    lastMushroomRegeneration = timestamp;
+
+    // Move surviving centipedes back to the top.
+    for (var centipede of centipedes) {
+        centipede.head.row = 0;
+        centipede.direction = Math.random() < 0.5 ? -1 : 1;
+        centipede.verticalDirection = 1;
+        centipede.poisoned = false;
+
+        centipede.path = [];
+
+        for (var i = 0; i < centipede.segments.length; i++) {
+            var segment = centipede.segments[i];
+
+            var col = centipede.head.col - i * centipede.direction;
+
+            centipede.path.push({ col: col, row: 0 });
+
+            vec3.set(
+                segment.translation,
+                col - 15.5 - segment.x,
+                0,
+                -14.5 - segment.z
+            );
+        }
+    }
+
+    // Reset player position.
+    playerX = 0;
+    playerZ = 13.0;
+
+    vec3.set(
+        blasterBase.translation,
+        playerX - blasterBase.x,
+        0,
+        playerZ - blasterBase.z
+    );
+
+    vec3.set(
+        blasterBarrel.translation,
+        playerX - blasterBarrel.x,
+        0,
+        playerZ - blasterBarrel.z
+    );
+
+    // Remove any active projectile.
+    activeShot = null;
+    vec3.set(shotObject.translation, 0, 0, 1000);
+
+    playerInvulnerableUntil = timestamp + 1500;
 }
 
 
@@ -2008,7 +2160,7 @@ function setupShaders() {
 
 // render the loaded model
 function renderModels(timestamp) {
-    
+    regenerateMushrooms(timestamp);
     // Update each centipede independently.
     if (!gameOver) {
         for (var i = 0; i < centipedes.length; i++) {
