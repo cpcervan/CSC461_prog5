@@ -23,6 +23,9 @@ var normalBuffers = []; // this contains normal component lists by set, in tripl
 var triSetSizes = []; // this contains the size of each triangle set
 var triangleBuffers = []; // lists of indices into vertexBuffers by set, in triples
 var viewDelta = 0; // how much to displace view with each key press
+var uvBuffers = [];
+var textures = [];
+var lightMapTexture = null;
 
 /* shader parameter locations */
 var vPosAttribLoc; // where to put position for vertex shader
@@ -32,11 +35,65 @@ var ambientULoc; // where to put ambient reflecivity for fragment shader
 var diffuseULoc; // where to put diffuse reflecivity for fragment shader
 var specularULoc; // where to put specular reflecivity for fragment shader
 var shininessULoc; // where to put specular exponent for fragment shader
+var vUVAttribLoc;
+var samplerULoc;
+var blendModeULoc;
+var useTextureULoc;
+var eyePositionULoc;
+var lightMapLoc;
+var useLightMapLoc;
+var alphaULoc;
 
 /* interaction variables */
 var Eye = vec3.clone(defaultEye); // eye position in world space
 var Center = vec3.clone(defaultCenter); // view direction in world space
 var Up = vec3.clone(defaultUp); // view up vector in world space
+var blendMode = 1; // 0 = replace, 1 = modulate
+var sortTransparency = false;
+
+function loadTexture(texturePath) {
+    var texture = gl.createTexture();
+
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+
+    // Temporary pixel while image loads
+    gl.texImage2D(
+        gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0,
+        gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255])
+    );
+
+    var image = new Image();
+    image.crossOrigin = "anonymous";
+
+    image.onload = function() {
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+
+        gl.texImage2D(
+            gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA,
+            gl.UNSIGNED_BYTE, image
+        );
+
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    };
+
+    image.src = texturePath;
+
+    return texture;
+}
+
+var USE_LOCAL_FILE = false; 
+document.addEventListener("keydown", function (event) {
+    if (event.key == "!") {
+        event.preventDefault();
+        USE_LOCAL_FILE = !USE_LOCAL_FILE;
+        main();
+    }
+});
 
 // ASSIGNMENT HELPER FUNCTIONS
 
@@ -68,7 +125,7 @@ function getJSONFile(url,descr) {
 } // end get input json file
 
 // does stuff when keys are pressed
-function handleKeyDown(event) {
+function handleKeyDown(event) { 
     
     const modelEnum = {TRIANGLES: "triangles", ELLIPSOID: "ellipsoid"}; // enumerated model type
     const dirEnum = {NEGATIVE: -1, POSITIVE: 1}; // enumerated rotation direction
@@ -230,6 +287,23 @@ function handleKeyDown(event) {
                 vec3.set(inputEllipsoids[whichTriSet].yAxis,0,1,0);
             } // end for all ellipsoids
             break;
+
+        // Input toggles
+        case "KeyB":
+            blendMode = (blendMode + 1) % 2;
+            console.log(
+                blendMode === 0 ? "Texture Replace Mode" : "Texture Modulate Mode"
+            );
+            break;
+        case "Comma":
+            sortTransparency = false;
+            console.log("Transparency sorting OFF");
+            break;
+
+        case "Period":
+            sortTransparency = true;
+            console.log("Transparency sorting ON");
+            break;
     } // end switch
 } // end handleKeyDown
 
@@ -263,6 +337,8 @@ function setupWebGL() {
         //gl.clearColor(0.0, 0.0, 0.0, 1.0); // use black when we clear the frame buffer
         gl.clearDepth(1.0); // use max when we clear the depth buffer
         gl.enable(gl.DEPTH_TEST); // use hidden surface removal (with zbuffering)
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       }
     } // end try
     
@@ -274,7 +350,8 @@ function setupWebGL() {
 
 // read models in, load them into webgl buffers
 function loadModels() {
-    
+    lightMapTexture = loadTexture("https://ncsucgclass.github.io/prog4/lightmap.gif");
+
     // make an ellipsoid, with numLongSteps longitudes.
     // start with a sphere of radius 1 at origin
     // Returns verts, tris and normals.
@@ -353,8 +430,14 @@ function loadModels() {
             console.log(e);
         } // end catch
     } // end make ellipsoid
-    
-    inputTriangles = getJSONFile(INPUT_TRIANGLES_URL,"triangles"); // read in the triangle data
+    const CUSTOM_TRIANGLES_URL =
+        "https://raw.githubusercontent.com/cpcervan/CSC_461_prog3_json/refs/heads/main/triangles.json";
+        
+    var inputURL = USE_LOCAL_FILE
+        ? CUSTOM_TRIANGLES_URL
+        : INPUT_TRIANGLES_URL;
+
+    inputTriangles = getJSONFile(inputURL,"triangles"); // read in the triangle data
 
     try {
         if (inputTriangles == String.null)
@@ -401,7 +484,10 @@ function loadModels() {
                 normalBuffers[whichSet] = gl.createBuffer(); // init empty webgl set normal component buffer
                 gl.bindBuffer(gl.ARRAY_BUFFER,normalBuffers[whichSet]); // activate that buffer
                 gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(inputTriangles[whichSet].glNormals),gl.STATIC_DRAW); // data in
-            
+                uvBuffers[whichSet] = gl.createBuffer();
+                gl.bindBuffer(gl.ARRAY_BUFFER, uvBuffers[whichSet]);
+                gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(inputTriangles[whichSet].uvs.flat()), gl.STATIC_DRAW);
+                
                 // set up the triangle index array, adjusting indices across sets
                 inputTriangles[whichSet].glTriangles = []; // flat index list for webgl
                 triSetSizes[whichSet] = inputTriangles[whichSet].triangles.length; // number of tris in this set
@@ -415,6 +501,7 @@ function loadModels() {
                 gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, triangleBuffers[whichSet]); // activate that buffer
                 gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(inputTriangles[whichSet].glTriangles),gl.STATIC_DRAW); // data in
 
+                textures[whichSet] = loadTexture("https://ncsucgclass.github.io/prog4/" + inputTriangles[whichSet].material.texture);
             } // end for each triangle set 
         
             inputEllipsoids = getJSONFile(INPUT_ELLIPSOIDS_URL,"ellipsoids"); // read in the ellipsoids
@@ -477,71 +564,113 @@ function setupShaders() {
     
     // define vertex shader in essl using es6 template strings
     var vShaderCode = `
-        attribute vec3 aVertexPosition; // vertex position
-        attribute vec3 aVertexNormal; // vertex normal
-        
-        uniform mat4 umMatrix; // the model matrix
-        uniform mat4 upvmMatrix; // the project view model matrix
-        
-        varying vec3 vWorldPos; // interpolated world position of vertex
-        varying vec3 vVertexNormal; // interpolated normal for frag shader
+        attribute vec3 aVertexPosition;
+        attribute vec3 aVertexNormal;
+        attribute vec2 aVertexUV;
+
+        uniform mat4 umMatrix;
+        uniform mat4 upvmMatrix;
+
+        varying vec3 vWorldPos;
+        varying vec3 vVertexNormal;
+        varying vec2 vUV;
 
         void main(void) {
-            
-            // vertex position
             vec4 vWorldPos4 = umMatrix * vec4(aVertexPosition, 1.0);
-            vWorldPos = vec3(vWorldPos4.x,vWorldPos4.y,vWorldPos4.z);
+            vWorldPos = vec3(vWorldPos4.x, vWorldPos4.y, vWorldPos4.z);
+            
             gl_Position = upvmMatrix * vec4(aVertexPosition, 1.0);
 
-            // vertex normal (assume no non-uniform scale)
             vec4 vWorldNormal4 = umMatrix * vec4(aVertexNormal, 0.0);
-            vVertexNormal = normalize(vec3(vWorldNormal4.x,vWorldNormal4.y,vWorldNormal4.z)); 
+            vVertexNormal = normalize(vec3(
+                vWorldNormal4.x,
+                vWorldNormal4.y,
+                vWorldNormal4.z
+            ));
+
+            vUV = vec2(1.0 - aVertexUV.x,aVertexUV.y);
         }
     `;
     
     // define fragment shader in essl using es6 template strings
     var fShaderCode = `
-        precision mediump float; // set float to medium precision
+        precision mediump float;
 
-        // eye location
-        uniform vec3 uEyePosition; // the eye's position in world
-        
-        // light properties
-        uniform vec3 uLightAmbient; // the light's ambient color
-        uniform vec3 uLightDiffuse; // the light's diffuse color
-        uniform vec3 uLightSpecular; // the light's specular color
-        uniform vec3 uLightPosition; // the light's position
-        
-        // material properties
-        uniform vec3 uAmbient; // the ambient reflectivity
-        uniform vec3 uDiffuse; // the diffuse reflectivity
-        uniform vec3 uSpecular; // the specular reflectivity
-        uniform float uShininess; // the specular exponent
-        
-        // geometry properties
-        varying vec3 vWorldPos; // world xyz of fragment
-        varying vec3 vVertexNormal; // normal of fragment
-            
+         // Material properties
+        uniform vec3 uAmbient;
+        uniform vec3 uDiffuse;
+        uniform vec3 uSpecular;
+        uniform float uShininess;
+        uniform float uAlpha;
+
+        // Light properties
+        uniform vec3 uLightAmbient;
+        uniform vec3 uLightDiffuse;
+        uniform vec3 uLightSpecular;
+        uniform vec3 uLightPosition;
+        uniform vec3 uEyePosition;
+
+        uniform sampler2D uSampler;
+        uniform sampler2D uLightMap;    
+        uniform int uBlendMode;
+        uniform bool uUseTexture;
+        uniform bool uUseLightMap;
+
+        varying vec3 vWorldPos;
+        varying vec3 vVertexNormal;
+        varying vec2 vUV;
+
         void main(void) {
-        
-            // ambient term
-            vec3 ambient = uAmbient*uLightAmbient; 
-            
-            // diffuse term
-            vec3 normal = normalize(vVertexNormal); 
+            // Ambient term
+            vec3 ambient = uAmbient * uLightAmbient;
+
+            // Diffuse term
+            vec3 normal = normalize(vVertexNormal);
             vec3 light = normalize(uLightPosition - vWorldPos);
-            float lambert = max(0.0,dot(normal,light));
-            vec3 diffuse = uDiffuse*uLightDiffuse*lambert; // diffuse term
-            
-            // specular term
+            float lambert = max(0.0, dot(normal, light));
+            vec3 diffuse = uDiffuse * uLightDiffuse * lambert;
+
+            // Specular term
             vec3 eye = normalize(uEyePosition - vWorldPos);
-            vec3 halfVec = normalize(light+eye);
-            float highlight = pow(max(0.0,dot(normal,halfVec)),uShininess);
-            vec3 specular = uSpecular*uLightSpecular*highlight; // specular term
-            
-            // combine to output color
-            vec3 colorOut = ambient + diffuse + specular; // no specular yet
-            gl_FragColor = vec4(colorOut, 1.0); 
+            vec3 halfVec = normalize(light + eye);
+            float highlight = pow(
+                max(0.0, dot(normal, halfVec)),
+                uShininess
+            );
+            vec3 specular = uSpecular * uLightSpecular * highlight;
+
+            // Combine lighting
+            vec3 colorOut = ambient + diffuse + specular;
+
+            vec3 finalColor = colorOut;
+
+            if (uUseTexture) {
+                vec4 texColor = texture2D(uSampler, vUV);
+
+                if (texColor.a < 0.1) {
+                    discard;
+                }
+
+                if (uBlendMode == 0) {
+                    // Replace: texture only
+                    finalColor = texColor.rgb;
+                }
+                else {
+                    // Modulate: texture multiplied by lighting
+                    finalColor = colorOut * texColor.rgb;
+                }
+
+                if (uUseLightMap) {
+                    vec3 lightMapColor = texture2D(uLightMap, vUV).rgb;
+                    finalColor *= lightMapColor;
+                }
+
+                gl_FragColor = vec4(finalColor, texColor.a * uAlpha);
+            }
+            else {
+                // No texture: use lighting only
+                gl_FragColor = vec4(colorOut, uAlpha);
+            }
         }
     `;
     
@@ -572,17 +701,25 @@ function setupShaders() {
                 gl.useProgram(shaderProgram); // activate shader program (frag and vert)
                 
                 // locate and enable vertex attributes
-                vPosAttribLoc = gl.getAttribLocation(shaderProgram, "aVertexPosition"); // ptr to vertex pos attrib
-                gl.enableVertexAttribArray(vPosAttribLoc); // connect attrib to array
+                vPosAttribLoc = gl.getAttribLocation(shaderProgram, "aVertexPosition");
+                gl.enableVertexAttribArray(vPosAttribLoc);
                 vNormAttribLoc = gl.getAttribLocation(shaderProgram, "aVertexNormal"); // ptr to vertex normal attrib
                 gl.enableVertexAttribArray(vNormAttribLoc); // connect attrib to array
-                
-                // locate vertex uniforms
-                mMatrixULoc = gl.getUniformLocation(shaderProgram, "umMatrix"); // ptr to mmat
-                pvmMatrixULoc = gl.getUniformLocation(shaderProgram, "upvmMatrix"); // ptr to pvmmat
-                
-                // locate fragment uniforms
-                var eyePositionULoc = gl.getUniformLocation(shaderProgram, "uEyePosition"); // ptr to eye position
+                vUVAttribLoc = gl.getAttribLocation(shaderProgram, "aVertexUV");
+                gl.enableVertexAttribArray(vUVAttribLoc);
+
+                lightMapLoc = gl.getUniformLocation(shaderProgram, "uLightMap");
+                useLightMapLoc = gl.getUniformLocation(shaderProgram, "uUseLightMap");
+
+                mMatrixULoc = gl.getUniformLocation(shaderProgram, "umMatrix");
+                pvmMatrixULoc = gl.getUniformLocation(shaderProgram, "upvmMatrix");
+                samplerULoc = gl.getUniformLocation(shaderProgram, "uSampler");
+                blendModeULoc = gl.getUniformLocation(shaderProgram, "uBlendMode");
+                useTextureULoc = gl.getUniformLocation(shaderProgram, "uUseTexture");   
+                gl.uniform1i(samplerULoc, 0);
+
+                 // locate fragment uniforms
+                eyePositionULoc = gl.getUniformLocation(shaderProgram, "uEyePosition"); // ptr to eye position
                 var lightAmbientULoc = gl.getUniformLocation(shaderProgram, "uLightAmbient"); // ptr to light ambient
                 var lightDiffuseULoc = gl.getUniformLocation(shaderProgram, "uLightDiffuse"); // ptr to light diffuse
                 var lightSpecularULoc = gl.getUniformLocation(shaderProgram, "uLightSpecular"); // ptr to light specular
@@ -591,8 +728,9 @@ function setupShaders() {
                 diffuseULoc = gl.getUniformLocation(shaderProgram, "uDiffuse"); // ptr to diffuse
                 specularULoc = gl.getUniformLocation(shaderProgram, "uSpecular"); // ptr to specular
                 shininessULoc = gl.getUniformLocation(shaderProgram, "uShininess"); // ptr to shininess
-                
-                // pass global constants into fragment uniforms
+                alphaULoc = gl.getUniformLocation(shaderProgram, "uAlpha"); // ptr to shininess
+
+                 // pass global constants into fragment uniforms
                 gl.uniform3fv(eyePositionULoc,Eye); // pass in the eye's position
                 gl.uniform3fv(lightAmbientULoc,lightAmbient); // pass in the light's ambient emission
                 gl.uniform3fv(lightDiffuseULoc,lightDiffuse); // pass in the light's diffuse emission
@@ -657,37 +795,215 @@ function renderModels() {
     mat4.multiply(pvMatrix,pvMatrix,vMatrix); // projection * view
 
     // render each triangle set
-    var currSet; // the tri set and its material properties
-    for (var whichTriSet=0; whichTriSet<numTriangleSets; whichTriSet++) {
+    function drawTriangleSet(whichTriSet) {
         currSet = inputTriangles[whichTriSet];
-        
+
         // make model transform, add to view project
         makeModelTransform(currSet);
         mat4.multiply(pvmMatrix,pvMatrix,mMatrix); // project * view * model
         gl.uniformMatrix4fv(mMatrixULoc, false, mMatrix); // pass in the m matrix
         gl.uniformMatrix4fv(pvmMatrixULoc, false, pvmMatrix); // pass in the hpvm matrix
         
-        // reflectivity: feed to the fragment shader
-        gl.uniform3fv(ambientULoc,currSet.material.ambient); // pass in the ambient reflectivity
-        gl.uniform3fv(diffuseULoc,currSet.material.diffuse); // pass in the diffuse reflectivity
-        gl.uniform3fv(specularULoc,currSet.material.specular); // pass in the specular reflectivity
-        gl.uniform1f(shininessULoc,currSet.material.n); // pass in the specular exponent
+        gl.uniform3fv(ambientULoc, currSet.material.ambient);
+        gl.uniform3fv(diffuseULoc, currSet.material.diffuse);
+        gl.uniform3fv(specularULoc, currSet.material.specular);
+        gl.uniform1f(shininessULoc, currSet.material.n);
+        gl.uniform1f(alphaULoc, currSet.material.alpha ?? 1.0);
+        gl.uniform3fv(eyePositionULoc, Eye);
+
+        // Enable texture rendering
+        gl.uniform1i(useTextureULoc, 1);
+
+        // Set the current blending mode
+        gl.uniform1i(blendModeULoc, blendMode);
+
+        // Activate texture
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, textures[whichTriSet]);
+        if (lightMapTexture != null && whichTriSet == 1) { // LIGHT MAP THINGY HERE ___--------------____________----------______________
+            gl.activeTexture(gl.TEXTURE1);
+            gl.bindTexture(gl.TEXTURE_2D, lightMapTexture);
+            gl.uniform1i(lightMapLoc, 1);
+
+            gl.uniform1i(useLightMapLoc, true);
+        } else {
+            gl.uniform1i(useLightMapLoc, false);
+        }
         
         // vertex buffer: activate and feed into vertex shader
         gl.bindBuffer(gl.ARRAY_BUFFER,vertexBuffers[whichTriSet]); // activate
         gl.vertexAttribPointer(vPosAttribLoc,3,gl.FLOAT,false,0,0); // feed
-        gl.bindBuffer(gl.ARRAY_BUFFER,normalBuffers[whichTriSet]); // activate
-        gl.vertexAttribPointer(vNormAttribLoc,3,gl.FLOAT,false,0,0); // feed
+        gl.bindBuffer(gl.ARRAY_BUFFER, normalBuffers[whichTriSet]);
+        gl.vertexAttribPointer(vNormAttribLoc, 3, gl.FLOAT, false, 0, 0);
+        gl.bindBuffer(gl.ARRAY_BUFFER, uvBuffers[whichTriSet]);
+        gl.vertexAttribPointer(vUVAttribLoc,2,gl.FLOAT,false,0,0);
 
         // triangle buffer: activate and render
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,triangleBuffers[whichTriSet]); // activate
         gl.drawElements(gl.TRIANGLES,3*triSetSizes[whichTriSet],gl.UNSIGNED_SHORT,0); // render
-        
-    } // end for each triangle set
+    }
+    function getTransparentTriangles() {
+        var transparentTriangles = [];
+
+        for (var setIndex of transparentSets) {
+            var currSet = inputTriangles[setIndex];
+
+            // Get the model transform
+            makeModelTransform(currSet);
+
+            // Combine view and model transformations
+            var modelViewMatrix = mat4.create();
+            mat4.multiply(modelViewMatrix, vMatrix, mMatrix);
+
+            // Examine every triangle in this set
+            for (var triIndex = 0;
+                triIndex < currSet.triangles.length;
+                triIndex++) {
+
+                var triangle = currSet.triangles[triIndex];
+
+                var averageDepth = 0;
+
+                // Calculate the average view-space Z
+                for (var j = 0; j < 3; j++) {
+                    var vertex = currSet.vertices[triangle[j]];
+
+                    var transformed = vec4.fromValues(
+                        vertex[0],
+                        vertex[1],
+                        vertex[2],
+                        1.0
+                    );
+
+                    vec4.transformMat4(
+                        transformed,
+                        transformed,
+                        modelViewMatrix
+                    );
+
+                    averageDepth += transformed[2];
+                }
+
+                averageDepth /= 3;
+
+                transparentTriangles.push({
+                    setIndex: setIndex,
+                    triIndex: triIndex,
+                    depth: averageDepth
+                });
+            }
+        }
+
+        return transparentTriangles;
+    }
+    function sortTransparentTriangles(triangles) {
+        triangles.sort(function(a, b) {
+            return a.depth - b.depth;
+        });
+
+        return triangles;
+    }
+    function drawSortedTransparentTriangles(sortedTriangles) {
+        var previousSet = -1;
+
+        for (var tri of sortedTriangles) {
+            var setIndex = tri.setIndex;
+
+            // Only set up buffers/uniforms when changing sets
+            if (setIndex !== previousSet) {
+                currSet = inputTriangles[setIndex];
+
+                makeModelTransform(currSet);
+                mat4.multiply(pvmMatrix, pvMatrix, mMatrix);
+
+                gl.uniformMatrix4fv(mMatrixULoc, false, mMatrix);
+                gl.uniformMatrix4fv(pvmMatrixULoc, false, pvmMatrix);
+
+                gl.uniform3fv(ambientULoc, currSet.material.ambient);
+                gl.uniform3fv(diffuseULoc, currSet.material.diffuse);
+                gl.uniform3fv(specularULoc, currSet.material.specular);
+                gl.uniform1f(shininessULoc, currSet.material.n);
+
+                gl.uniform3fv(eyePositionULoc, Eye);
+
+                gl.uniform1i(useTextureULoc, 1);
+                gl.uniform1i(blendModeULoc, blendMode);
+
+                gl.activeTexture(gl.TEXTURE0);
+                gl.bindTexture(gl.TEXTURE_2D, textures[setIndex]);
+
+                if (lightMapTexture != null && setIndex == 1) {
+                    gl.activeTexture(gl.TEXTURE1);
+                    gl.bindTexture(gl.TEXTURE_2D, lightMapTexture);
+                    gl.uniform1i(lightMapLoc, 1);
+                    gl.uniform1i(useLightMapLoc, true);
+                } else {
+                    gl.uniform1i(useLightMapLoc, false);
+                }
+
+                gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffers[setIndex]);
+                gl.vertexAttribPointer(vPosAttribLoc, 3, gl.FLOAT, false, 0, 0);
+
+                gl.bindBuffer(gl.ARRAY_BUFFER, normalBuffers[setIndex]);
+                gl.vertexAttribPointer(vNormAttribLoc, 3, gl.FLOAT, false, 0, 0);
+
+                gl.bindBuffer(gl.ARRAY_BUFFER, uvBuffers[setIndex]);
+                gl.vertexAttribPointer(vUVAttribLoc, 2, gl.FLOAT, false, 0, 0);
+
+                gl.bindBuffer(
+                    gl.ELEMENT_ARRAY_BUFFER,
+                    triangleBuffers[setIndex]
+                );
+
+                previousSet = setIndex;
+            }
+
+            // Draw only this triangle
+            gl.drawElements(
+                gl.TRIANGLES,
+                3,
+                gl.UNSIGNED_SHORT,
+                tri.triIndex * 3 * Uint16Array.BYTES_PER_ELEMENT
+            );
+        }
+    }
+    
+    var opaqueSets = [];
+    var transparentSets = [];
+    for (var i = 0; i < numTriangleSets; i++) {
+        var alpha = inputTriangles[i].material.alpha ?? 1.0;
+
+        if (alpha >= 1.0) {
+            opaqueSets.push(i);
+        }
+        else {
+            transparentSets.push(i);
+        }
+    }
+
+    gl.depthMask(true);
+    for (var i = 0; i < opaqueSets.length; i++) {
+        drawTriangleSet(opaqueSets[i]);
+    }
+    gl.depthMask(false);
+    if (sortTransparency) {
+        var triangles = getTransparentTriangles();
+        triangles = sortTransparentTriangles(triangles);
+
+        drawSortedTransparentTriangles(triangles);
+    }
+    else {
+        for (var i = 0; i < transparentSets.length; i++) {
+            drawTriangleSet(transparentSets[i]);
+        }
+    }
+    // Restore depth writing
+    gl.depthMask(true);
     
     // render each ellipsoid
     var ellipsoid, instanceTransform = mat4.create(); // the current ellipsoid and material
     
+    /*
     for (var whichEllipsoid=0; whichEllipsoid<numEllipsoids; whichEllipsoid++) {
         ellipsoid = inputEllipsoids[whichEllipsoid];
         
@@ -709,9 +1025,11 @@ function renderModels() {
         gl.vertexAttribPointer(vNormAttribLoc,3,gl.FLOAT,false,0,0); // feed normal buffer to shader
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,triangleBuffers[numTriangleSets+whichEllipsoid]); // activate tri buffer
         
+        gl.uniform1i(useTextureULoc, 0);
         // draw a transformed instance of the ellipsoid
         gl.drawElements(gl.TRIANGLES,triSetSizes[numTriangleSets+whichEllipsoid],gl.UNSIGNED_SHORT,0); // render
     } // end for each ellipsoid
+    */
 } // end render model
 
 
